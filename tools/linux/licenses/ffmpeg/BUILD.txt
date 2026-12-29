@@ -1,0 +1,14 @@
+FFmpeg 8.1.1
+
+В этом выпуске работают динамические библиотеки FFmpeg, поставленные в lib/.
+Изменений в исходниках FFmpeg нет. Приложенный архив содержит точные исходники.
+
+Путь от корня игры: third-party-sources/ffmpeg-8.1.1.tar.xz
+SHA-256: b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3
+
+LDSOFLAGS='-Wl,--enable-new-dtags,-rpath,\$$$$ORIGIN'
+./configure --prefix=/work/build-ffmpeg --enable-shared --disable-static --disable-programs --disable-doc --disable-autodetect --disable-avdevice --disable-avfilter
+
+Все пять библиотек сообщают «LGPL version 2.1 or later». Полный текст LGPL 2.1
+лежит в COPYING.LGPLv2.1, сведения об авторах в CREDITS. Библиотеки можно
+заменить совместимыми сборками под теми же именами загрузки.

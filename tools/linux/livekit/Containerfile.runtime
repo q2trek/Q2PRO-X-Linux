@@ -1,0 +1,6 @@
+ARG BASE
+FROM ${BASE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libsdl2-2.0-0 libcurl4 libpng16-16 zlib1g libopenal1 libgl1 libglx-mesa0 \
+    libgl1-mesa-dri libegl1 libglib2.0-0 libasound2 libstdc++6 libgcc-s1 libssl3 \
+    && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,7 @@
+FROM docker.io/library/debian:12
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential meson ninja-build pkg-config python3 ca-certificates \
+        libsdl2-dev libcurl4-openssl-dev libpng-dev zlib1g-dev libopenal-dev \
+        git binutils \
+    && rm -rf /var/lib/apt/lists/*

@@ -1897,6 +1897,13 @@ unsigned r_vis_overlay_shader_compile_fail;   /* latched bool */
  * safe overlay renderer lands. */
 static cvar_t *r_vis_overlay_isolate;
 
+#if USE_DEBUG
+static cvar_t *r_vis_overlay_validate;
+unsigned r_vis_overlay_checks;
+unsigned r_vis_overlay_mismatches;
+unsigned r_vis_overlay_returns;
+#endif
+
 /* Q2PRO-X 2026-04-27 v10 — vec4-aligned instance struct per ChatGPT
  * v9.1 review.  All five attribute slots are vec4 (16-byte aligned),
  * which gives ANGLE/D3D11 a "boring" input layout it doesn't trip
@@ -2164,6 +2171,30 @@ static bool vis_glow_needs_group_scale(const r_vis_overlay_t *ov, bool glowmap)
     return glowmap && GL_ModelGroupFactor(ov->model_group) != 1.0f;
 }
 
+#if USE_DEBUG
+static void vis_validate_bucket(const model_t *model)
+{
+    const GLuint expected_vao = gl_static.array_object;
+    const GLuint expected_ebo = gl_static.use_gpu_lerp ? model->buffers[1] : 0;
+    GLint vao = 0, ebo = 0;
+    qglGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    qglGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &ebo);
+
+    r_vis_overlay_checks++;
+    bool mismatch = (GLuint)vao != expected_vao || (GLuint)ebo != expected_ebo
+                 || (gl_static.use_gpu_lerp && !expected_ebo);
+    r_vis_overlay_mismatches += mismatch;
+    Com_Printf("vis_overlay_check frame=%u model=%s gpu_lerp=%d "
+               "vao=%u expected_vao=%u ebo=%u expected_ebo=%u "
+               "checks=%u mismatches=%u returns=%u\n",
+               glr.drawframe, model->name, gl_static.use_gpu_lerp,
+               (GLuint)vao, expected_vao, (GLuint)ebo, expected_ebo,
+               r_vis_overlay_checks, r_vis_overlay_mismatches, r_vis_overlay_returns);
+    if (mismatch)
+        Com_Error(ERR_FATAL, "Invalid GL bindings before visibility overlay draw");
+}
+#endif
+
 /* Issue one bucket as instanced draws.  All instances in the bucket
  * share the same model + pass + frames + backlerp + skin + flags.
  *
@@ -2346,9 +2377,21 @@ static void vis_draw_bucket(int run_start, int instance_count)
      * = run_start * stride in the per-attribute pointer), vertex
      * attributes pull from model->buffers[0] (each captured per-
      * attribute earlier). */
+#if USE_DEBUG
+    const bool validate = r_vis_overlay_validate->integer != 0;
+    if (validate)
+        vis_validate_bucket(model);
+#endif
     qglDrawElementsInstanced(GL_TRIANGLES, mesh->numindices,
                              GL_UNSIGNED_SHORT, mesh->indices,
                              instance_count);
+#if USE_DEBUG
+    if (validate) {
+        r_vis_overlay_returns++;
+        Com_Printf("vis_overlay_return frame=%u model=%s returns=%u\n",
+                   glr.drawframe, model->name, r_vis_overlay_returns);
+    }
+#endif
     R_BloomSource(saved_bloom_source);
     Vector4Copy(saved_vis_bloom, gls.u_block.vis_bloom);
     gls.u_block_dirty = true;
@@ -2482,6 +2525,17 @@ static void GL_RenderVisOverlays(void)
             continue;
         }
 
+#if USE_DEBUG
+        if (r_vis_overlay_validate->integer) {
+            Com_Printf("vis_overlay_admit frame=%u model=%s "
+                       "vieworg=%.6f,%.6f,%.6f viewangles=%.6f,%.6f,%.6f "
+                       "rain_main_streaks.gpu_drawn=%d\n",
+                       glr.drawframe, model->name,
+                       glr.fd.vieworg[0], glr.fd.vieworg[1], glr.fd.vieworg[2],
+                       glr.fd.viewangles[0], glr.fd.viewangles[1], glr.fd.viewangles[2],
+                       gl_static.avfx_rain_streaks_submitted_last_frame);
+        }
+#endif
         /* Emit shell + tint records into the bucket array. */
         /* v10.2 — view distance computed once per overlay (same for
          * shell and tint records of one item).  Cheap — single sqrt
@@ -2652,6 +2706,11 @@ static void GL_ShutdownVisInstancing(void)
     r_vis_overlay_instanced_calls        = 0;
     r_vis_overlay_fallback_draws         = 0;
     r_vis_overlay_shader_compile_fail    = 0;
+#if USE_DEBUG
+    r_vis_overlay_checks = 0;
+    r_vis_overlay_mismatches = 0;
+    r_vis_overlay_returns = 0;
+#endif
 }
 
 /* =================================================================
@@ -20477,9 +20536,8 @@ bool R_AvfxRainStreaksPass_BindIfNeeded(void)
     qglVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, (void *)(uintptr_t)(10*sizeof(float)));
     qglVertexAttribDivisor(4, 1);
 
-    qglBindVertexArray(0);
     qglBindBuffer(GL_ARRAY_BUFFER, 0);
-    qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    GL_RestoreEngineVertexArrays();
 
     /* Tell the client the GPU rain path is now available so avfx_emit_rain
      * routes main streaks into the staging buffer instead of RF_BEAM. */
@@ -20540,8 +20598,8 @@ void R_DrawAvfxRainStreaksPass(void)
     qglDepthMask(GL_TRUE);
     qglDisable(GL_BLEND);
     qglEnable(GL_CULL_FACE);
-    qglBindVertexArray(0);
     qglUseProgram(0);
+    GL_RestoreEngineVertexArrays();
     GL_InvalidateStateBits();
 }
 
@@ -29211,6 +29269,9 @@ static void GL_Register(void)
     }
     /* v10.3 — see comment near static cvar_t* declaration above. */
     r_vis_overlay_isolate = Cvar_Get("r_vis_overlay_isolate", "0", 0);
+#if USE_DEBUG
+    r_vis_overlay_validate = Cvar_Get("r_vis_overlay_validate", "0", 0);
+#endif
     gl_bloom_strength = Cvar_Get("gl_bloom_strength", "1.0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_LOCAL);
     gl_bloom_threshold = Cvar_Get("gl_bloom_threshold", "0.0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_LOCAL);
     gl_post_profile = Cvar_Get("gl_post_profile", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_LOCAL);

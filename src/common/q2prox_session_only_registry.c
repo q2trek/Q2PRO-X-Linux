@@ -14,6 +14,10 @@ See `inc/common/q2prox_session_only.h` for the binding PO rule of 2026-08-09.
 #include <stddef.h>
 #include <string.h>
 
+#if HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 static int q2px_so_stricmp_(const char *a, const char *b)
 {
     while (*a && *b) {
@@ -252,6 +256,9 @@ static const char *const q2px_session_only_names_[] = {
     /* Fault injectors and trace probes for the compiled fixtures.  Every one
      * is a one-shot or read-only instrument: a cfg must never arm them. */
     "vid_debug_fail_first_init",       /* Win32 fixture: force real driver fallback */
+#if USE_CLIENT && USE_DEBUG
+    "r_vis_overlay_validate",
+#endif
     "cl_q2prox_startup_intro_trace",   /* first-120-presents stage-hash trace */
     "cl_q2prox_startup_intro_trace_red", /* deliberately skip the compositor restore */
 

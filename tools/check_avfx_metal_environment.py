@@ -189,6 +189,65 @@ int main(void){
         'avfx_environment_seed','avfx_environment_bounds','avfx_environment_plan','avfx_environment_start'))+grid+fn('R_AvfxEnvironment_Update')+test
 
 
+def rain_fixture():
+    """Run both rain exits with VAO-local index bindings before the next effect."""
+    source = (ROOT / 'src/refresh/main.c').read_text(encoding='utf-8')
+    tess = (ROOT / 'src/refresh/tess.c').read_text(encoding='utf-8')
+    restore = block(tess, tess.index('void GL_RestoreEngineVertexArrays(void)'))
+    setup = block(source, source.index('bool R_AvfxRainStreaksPass_BindIfNeeded(void)'))
+    draw = block(source, source.index('void R_DrawAvfxRainStreaksPass(void)'))
+    # Start on the private VAO after the last attribute or draw, before cleanup.
+    setup = setup[setup.index('qglVertexAttribDivisor(4, 1);'):setup.index('CL_AVFX_SetRainGpuSupported(')]
+    draw = draw[draw.index('qglDepthMask(GL_TRUE);'):-1]
+    return r'''
+#include <stdio.h>
+typedef unsigned GLuint, glArrayBits_t;
+enum { GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER, GLB_VBO=0, GLB_EBO, VA_NONE=0, GLA_NONE=0 };
+static struct { GLuint array_object; } gl_static;
+static struct { GLuint currentva, array_bits, currentbuffer[2]; } gls;
+static GLuint vao, ebo[3];
+static void qglBindVertexArray(GLuint id) { vao=id; }
+static void qglBindBuffer(unsigned target, GLuint id) {
+    if (target==GL_ELEMENT_ARRAY_BUFFER) ebo[vao]=id;
+}
+#define GL_ArrayBits(bits) (gls.array_bits=(bits))
+#define qglVertexAttribDivisor(...)
+#define qglDepthMask(...)
+#define qglDisable(...)
+#define qglEnable(...)
+#define qglUseProgram(...)
+#define GL_InvalidateStateBits()
+static void GL_RestoreEngineVertexArrays(void)
+''' + restore + '''
+static void setup_exit(void) {
+''' + setup + '''}
+static void draw_exit(void) {
+''' + draw + '''}
+int main(void) {
+    int failures=0;
+    for (unsigned engine=0; engine<2; engine++) {
+        for (int draw=0; draw<2; draw++) {
+            gl_static.array_object=engine;
+            gls.currentva=gls.array_bits=1;
+            gls.currentbuffer[GLB_VBO]=4;
+            gls.currentbuffer[GLB_EBO]=ebo[engine]=5;
+            vao=2;
+            ebo[vao]=7;
+            if (draw) draw_exit(); else setup_exit();
+            if (vao!=engine || ebo[engine]!=5 || ebo[2]!=7 || gls.currentva!=VA_NONE ||
+                gls.array_bits!=GLA_NONE || gls.currentbuffer[GLB_VBO]!=~0u ||
+                gls.currentbuffer[GLB_EBO]!=~0u) {
+                printf("rain %s: engine VAO=%u actual=%u EBO=%u, stale array state or binding\\n",
+                       draw ? "draw" : "setup", engine, vao, ebo[engine]);
+                failures++;
+            }
+        }
+    }
+    return failures;
+}
+'''
+
+
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--out',type=Path,required=True);args=ap.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
@@ -220,13 +279,13 @@ int main(void){
     assert(avfx_environment_visible(&root,a,c));
     return 0;}
 '''
-    for label,body,expected in [('visibility-green',visibility,0),
+    for label,body,expected in [('rain-vao',rain_fixture(),0), ('visibility-green',visibility,0),
             ('visibility-red',visibility.replace('return !(((const mleaf_t *)node)->contents[0] & CONTENTS_SOLID);','return true;'),1)]:
         code=args.out/(label+'.c');exe=args.out/(label+'.exe');code.write_text(body,encoding='utf-8')
         result=subprocess.run([os.environ.get('CC', 'gcc'),'-std=gnu11','-O1',str(code),'-lm','-o',str(exe)],capture_output=True,text=True)
         assert result.returncode==0,result.stderr
         result=subprocess.run([str(exe)],capture_output=True)
-        assert bool(result.returncode)==bool(expected),label
+        assert bool(result.returncode)==bool(expected),(label,result.stdout,result.stderr)
         print(label,'PASS' if not expected else 'mutation detected')
     assert source.index('R_SaveSkyBoxScope(')<source.index('GL_DrawWorldReflected(')<source.index('R_RestoreSkyBoxScope(')
     sky=(ROOT/'src/refresh/sky.c').read_text(encoding='utf-8')

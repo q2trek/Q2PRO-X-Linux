@@ -2803,6 +2803,11 @@ extern unsigned r_vis_overlay_culled_before_bucket;  /* cumulative */
 extern unsigned r_vis_overlay_instanced_calls;       /* cumulative */
 extern unsigned r_vis_overlay_fallback_draws;        /* cumulative */
 extern unsigned r_vis_overlay_shader_compile_fail;   /* latched bool */
+#if USE_DEBUG
+extern unsigned r_vis_overlay_checks;
+extern unsigned r_vis_overlay_mismatches;
+extern unsigned r_vis_overlay_returns;
+#endif
 
 static void VI_PerfDump_f(void)
 {
@@ -2888,6 +2893,10 @@ static void VI_PerfDump_f(void)
     Com_Printf("    culled before bucket:            %u\n", r_vis_overlay_culled_before_bucket);
     Com_Printf("    glDrawElementsInstanced calls:   %u\n", r_vis_overlay_instanced_calls);
     Com_Printf("    fallback to legacy single draws: %u\n", r_vis_overlay_fallback_draws);
+#if USE_DEBUG
+    Com_Printf("    GL binding validation:           checks=%u mismatches=%u returns=%u\n",
+               r_vis_overlay_checks, r_vis_overlay_mismatches, r_vis_overlay_returns);
+#endif
     /* v9.2 — `shader compile failure latched` line removed: the
      * underlying r_vis_overlay_shader_compile_fail variable exists
      * as a placeholder gate in main.c::GL_RenderVisOverlays but is
@@ -2953,6 +2962,11 @@ static void VI_PerfReset_f(void)
     r_vis_overlay_culled_before_bucket = 0;
     r_vis_overlay_instanced_calls      = 0;
     r_vis_overlay_fallback_draws       = 0;
+#if USE_DEBUG
+    r_vis_overlay_checks = 0;
+    r_vis_overlay_mismatches = 0;
+    r_vis_overlay_returns = 0;
+#endif
     /* Don't reset shader_compile_fail — it's latched to indicate that
      * the GLS_MESH_VIS_INSTANCED variant has been observed to fail
      * compile/link at least once.  Clearing would let the bucket

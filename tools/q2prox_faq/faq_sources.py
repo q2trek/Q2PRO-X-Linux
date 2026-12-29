@@ -71,10 +71,14 @@ class SourceReader:
 
 def git_head(tree: str) -> str:
     try:
-        res = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True)
+        res = subprocess.run(["git", "-C", tree, "rev-parse", "--show-cdup", "HEAD"], capture_output=True)
     except OSError:     # no git installed (build container, source tarball): same as no repository
         return ""
-    return res.stdout.decode().strip() if res.returncode == 0 else ""
+    # Only a worktree root has an empty --show-cdup line. Ignore a packager's parent repo.
+    lines = res.stdout.splitlines()
+    if res.returncode or len(lines) != 2 or lines[0]:
+        return ""
+    return lines[1].decode()
 
 
 # --------------------------------------------------------------------------

@@ -414,7 +414,8 @@ static void au_begin(void)
     if (!au_it_on()) { au_set_state(LIT_S_IDLE, "user"); return; }
     if (!au_auto_on()) { au_set_state(LIT_S_IDLE, "user"); return; }
     if (cls.state != ca_active) { au_set_state(LIT_S_IDLE, "user"); return; }
-    if (cls.demo.playback) { au_set_state(LIT_S_IDLE, "user"); return; }
+    // Local DM2 playback has no server endpoint. CL_ClearState drops this grant.
+    if (cls.demo.playback) { au_set_state(LIT_S_LOCAL_ALLOWED, "local"); return; }
 
     bool loop = false;
     uint8_t fam = 0, addr[16] = { 0 };
@@ -695,7 +696,7 @@ void LiveITAuth_Frame(void)
 
     /* start a check the first active frame after connect if requested. */
     if (la.state == LIT_S_IDLE && it_now && auto_now &&
-        cls.state == ca_active && !cls.demo.playback && la.have_endpoint == false) {
+        cls.state == ca_active && la.have_endpoint == false) {
         au_begin();
     }
 

@@ -9,7 +9,7 @@ import os
 ROOT = Path(__file__).resolve().parents[1]
 
 def function(source, name):
-    m = re.search(r'(?:static )?(?:bool|unsigned) '+name+r'\([^)]*\)\s*\{', source)
+    m = re.search(r'(?:static )?(?:bool|unsigned|void) '+name+r'\([^)]*\)\s*\{', source)
     assert m, name
     depth = 1
     pos = m.end()
@@ -26,6 +26,11 @@ def main():
     source = (ROOT/'src/client/live_item_timers.c').read_text(encoding='utf-8')
     playback = function((ROOT/'src/client/main.c').read_text(encoding='utf-8'), 'CL_IsDemoPlaybackPaused')
     clock = function(source, 'lit_now')
+    seek = function(source, 'LiveIT_OnSeek')
+    quad = function(source, 'lit_track_quad')
+    origin = function(source, 'lit_pickup_origin')
+    resolver = source[source.index('static int lit_resolve_own_pickup_spawn('):source.index('/* ---- interval resolution')]
+    assert 'lit_pickup_origin(' in resolver and 'cl.playerEntityOrigin' not in resolver
     predicate = function(source, 'lit_match_paused')
     assert source.count('cls.realtime') == 1, 'All timer timestamps must use one clock'
     frame = source[source.index('void LiveIT_Frame('):source.index('/* ---- HUD strip')]
@@ -35,17 +40,15 @@ def main():
     assert 'lit.clock_initialized = false' in reset and 'lit.clock_paused = false' in reset
     prelude = r'''
 #include <assert.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdint.h>
+#define USE_LITTLE_ENDIAN 1
+#include "shared/shared.h"
+#undef Q_stricmp
 #define Q_stricmp strcasecmp
 #define ca_active 4
 static struct { unsigned realtime; int state; struct { bool playback; } demo; } cls;
-static struct { char gamedir[64]; struct { int general; } csr;
-    struct { struct { short stats[32]; } ps; } frame; } cl;
+static struct { vec3_t playerEntityOrigin; int servertime; char gamedir[64]; struct { int general; } csr;
+    struct { int number; struct { short stats[32]; struct { int origin[3]; } pmove; } ps; } frame; } cl;
 static bool mvd_file, mvd_waiting;
-#define BASE_FRAMETIME 100
 static int mvd_frame;
 static bool MVD_GetDemoStatus(float *progress, bool *paused, int *frame) {
     (void)progress; (void)paused;
@@ -56,11 +59,30 @@ static bool MVD_GetDemoStatus(float *progress, bool *paused, int *frame) {
 static struct { int integer; } pause_value, *sv_paused = &pause_value;
 static inline bool MVD_IsDemoPlaying(void) { return mvd_file; }
 static inline bool MVD_IsDemoPaused(void) { return mvd_file && mvd_waiting; }
-static struct { bool clock_initialized, clock_paused; unsigned clock_ms, clock_realtime; } lit;
+static struct { bool clock_initialized, clock_paused; unsigned clock_ms, clock_realtime;
+    bool match_rebase_pending; int match_boundary_frame, view_frame;
+    int quad_frame, quad_cur_s, quad_prev_s;
+    unsigned quad_cur_ms, quad_prev_ms;
+    bool quad_rebase, quad_cur_icon, quad_prev_icon;
+    bool quad_ev_fresh, quad_ev_dropped, quad_ev_zero;
+    float quad_ev_left; } lit;
+#define LIT_QUAD_FULL_S 30
+static bool lit_quad_icon(int *secs) {
+    *secs=cl.frame.ps.stats[STAT_TIMER];
+    return cl.frame.ps.stats[STAT_TIMER_ICON]!=0;
+}
+static struct { int integer; } timers_on = {1}, *cl_it = &timers_on;
+static inline bool lit_is_spectator(void) { return false; }
+static inline void lit_handle_view_transition(bool spectator) {
+    assert(!spectator);
+    if (!lit.view_frame) lit.view_frame=cl.frame.number;
+}
+static void LiveIT_Reset(void) { memset(&lit,0,sizeof(lit)); lit.quad_rebase=true; }
 '''
     tests = r'''
 static unsigned at(unsigned wall, bool paused) {
     cls.realtime=wall;
+    cl.servertime=wall;
     cl.frame.ps.stats[25]=paused ? cl.csr.general+5 : 0;
     return lit_now();
 }
@@ -110,7 +132,9 @@ int main(void) {
     mvd_frame+=100; assert(at(25000,true)==13500); /* mod timeout */
     assert(at(26000,false)==13500);
     mvd_frame+=10; assert(at(27000,false)==14500);
-    memset(&lit,0,sizeof(lit)); /* seek back to 2 seconds */
+    cl.frame.number=146;
+    LiveIT_OnSeek(); /* MVD still needs its destination snapshot */
+    assert(lit.match_rebase_pending && !lit.view_frame);
     mvd_frame=21; assert(at(28000,false)==2000);
 
     /* A channel without file frame metadata uses the normal pause clock. */
@@ -128,6 +152,54 @@ int main(void) {
     assert(at(1500,false)==1500 && at(30000,false)==1500);
     sv_paused->integer=0;
     assert(at(32000,false)==1500 && at(33000,false)==2500);
+    /* DM2 uses the accepted snapshot, including a held last frame. */
+    setup("baseq2",1568); cls.demo.playback=true;
+    cl.servertime=1000; cls.realtime=4000;
+    assert(lit_now()==1000);
+    cl.servertime+=500; cls.realtime+=1000;
+    assert(lit_now()==1500);
+    sv_paused->integer=1; cls.realtime+=10000;
+    assert(lit_now()==1500);
+    sv_paused->integer=0;
+    assert(lit_now()==1500);
+    cl.servertime+=2000; cls.realtime+=1000;
+    assert(lit_now()==3500);
+    cls.realtime+=3000;
+    assert(lit_now()==3500); /* cl_demowait at EOF */
+    sv_paused->integer=1;
+    cl.servertime=500;
+    LiveIT_OnSeek(); /* DM2 already has the destination. Detect the next pickup. */
+    assert(!lit.match_rebase_pending && lit_now()==500);
+    sv_paused->integer=0;
+    assert(lit_now()==500);
+    cl.servertime+=100;
+    assert(lit_now()==600);
+    /* Unpaused seek can read the pickup frame before the first timer tick. */
+    cl.frame.number=34;
+    LiveIT_OnSeek();
+    cl.frame.number=35;
+    lit_handle_view_transition(lit_is_spectator());
+    assert(lit.view_frame==34);
+    cl.frame.ps.stats[STAT_TIMER_ICON]=1;
+    cl.frame.ps.stats[STAT_TIMER]=30;
+    lit_track_quad();
+    assert(lit.quad_ev_fresh); /* instant quad in the first snapshot after seek */
+    LiveIT_OnSeek(); /* seek directly onto that active quad */
+    assert(lit.quad_cur_icon && !lit.quad_ev_fresh && !lit.quad_ev_dropped);
+    cl.frame.number++;
+    lit_track_quad();
+    assert(!lit.quad_ev_fresh && !lit.quad_ev_dropped);
+    vec3_t pos;
+    VectorSet(cl.playerEntityOrigin,96,-304,32);
+    VectorSet(cl.frame.ps.pmove.origin,768,-1792,192);
+    lit_pickup_origin(pos);
+    assert(pos[0]==96 && pos[1]==-224 && pos[2]==24);
+    cl_it->integer=0;
+    LiveIT_OnSeek();
+    assert(!lit.view_frame);
+    cls.demo.playback=false;
+    lit_pickup_origin(pos);
+    assert(VectorCompare(pos,cl.playerEntityOrigin));
     setup("baseq2",1568); at(1000,true); assert(at(5000,true)==5000);
     setup("openffa",1568); at(1000,true); assert(at(5000,true)==5000);
     setup("opentdm-x",1568); cl.frame.ps.stats[26]=0;
@@ -147,9 +219,9 @@ int main(void) {
 }
 '''
     c = args.out/'pause_clock.c'; exe=args.out/('pause_clock.exe' if os.name=='nt' else 'pause_clock')
-    c.write_text(prelude+playback+'\n'+predicate+'\n'+clock+'\n'+tests)
+    c.write_text(prelude+playback+'\n'+predicate+'\n'+clock+'\n'+quad+'\n'+seek+'\n'+origin+'\n'+tests)
     cc = 'gcc' if os.name=='nt' else 'cc'
-    subprocess.run([cc,'-std=gnu11','-Wall','-Wextra','-Werror',str(c),'-o',str(exe)],check=True)
+    subprocess.run([cc,'-std=gnu11','-Wall','-Wextra','-Werror','-I',str(ROOT/'inc'),str(c),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 
 if __name__=='__main__': main()

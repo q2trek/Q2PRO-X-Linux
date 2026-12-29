@@ -395,11 +395,12 @@ static bool lit_match_paused(void)
  * the paused interval later. Repeated calls in one frame are harmless. */
 static unsigned lit_now(void)
 {
-    // A local MVD is a broadcast, not cls.demo.playback. Use its playback
-    // clock directly. It already includes timescale and stops on pause.
+    // DM2 advances on accepted snapshots. A local MVD has its own frame clock.
     int frame;
     unsigned realtime = cls.realtime;
-    if (MVD_GetDemoStatus(NULL, NULL, &frame))
+    if (cls.demo.playback)
+        realtime = cl.servertime;
+    else if (MVD_GetDemoStatus(NULL, NULL, &frame))
         realtime = frame > 0 ? (unsigned)(frame - 1) * BASE_FRAMETIME : 0;
     bool paused = CL_IsDemoPlaybackPaused() || lit_match_paused();
     if (!lit.clock_initialized) {
@@ -603,6 +604,15 @@ static void lit_ensure_bsp(void)
         lit_parse_bsp();
 }
 
+static void lit_pickup_origin(vec3_t origin)
+{
+    // After a DM2 seek the rendered origin can still belong to the previous scene.
+    if (cls.demo.playback)
+        VectorScale(cl.frame.ps.pmove.origin, 0.125f, origin);
+    else
+        VectorCopy(cl.playerEntityOrigin, origin);
+}
+
 /* STAT_PICKUP_STRING identifies only an item type.  A dropped weapon uses the
  * same text/model as a permanent map weapon, so automatic timing is allowed
  * only when the pickup happened at a known BSP spawn of that type.  This is a
@@ -616,7 +626,9 @@ static int lit_resolve_own_pickup_spawn(int item_idx)
 
     float radius = cl_it_own_touch_radius
         ? Cvar_ClampValue(cl_it_own_touch_radius, 16, 128) : 64.0f;
-    return lit_nearest_runtime_spawn(item_idx, cl.playerEntityOrigin, radius);
+    vec3_t origin;
+    lit_pickup_origin(origin);
+    return lit_nearest_runtime_spawn(item_idx, origin, radius);
 }
 
 /* ---- interval resolution ------------------------------------------------ */
@@ -1270,6 +1282,8 @@ static void lit_observe_world(void)
     }
 
     /* Transitions. */
+    vec3_t origin;
+    lit_pickup_origin(origin);
     for (int i = 0; i < lit.spawn_count; i++) {
         lit_spawn_t *sp = &lit.spawns[i];
         if (sp->was_visible && !sp->visible_now) {
@@ -1278,7 +1292,7 @@ static void lit_observe_world(void)
              * own-pickup that (unlike STAT_PICKUP_STRING) distinguishes two
              * identical items taken back-to-back. Otherwise someone else took
              * it or it merely left our PVS (walk-away) — never learn from that. */
-            float d = Distance(cl.playerEntityOrigin, sp->last_seen_origin);
+            float d = Distance(origin, sp->last_seen_origin);
             if (d <= touch_r && sp->item_idx == lit_quad_idx()) {
                 /* A quad at our feet may be a dropped one lying by the spawn:
                  * the same once-per-snapshot decision as the pickup message
@@ -1724,14 +1738,6 @@ void LiveIT_Configstring(int index, const char *value)
         Com_Printf("live timers: new match; cleared timers and pickup history\n");
 }
 
-void LiveIT_OnSeek(void)
-{
-    LiveIT_Reset();
-    // The local broadcast may not have sent its destination snapshot yet.
-    lit.match_rebase_pending = true;
-    lit.match_boundary_frame = cl.frame.number;
-}
-
 void LiveIT_RegisterMedia(void)
 {
     for (int i = 0; i < LIT_COUNT; i++)
@@ -1870,6 +1876,23 @@ static void lit_handle_view_transition(bool spectator)
                    cl_it_reset_on_pov_change->integer ? "; timers reset" : "");
 }
 
+void LiveIT_OnSeek(void)
+{
+    LiveIT_Reset();
+    if (cls.demo.playback) {
+        // DM2 can read the next snapshot before LiveIT_Frame runs.
+        if (cl_it && cl_it->integer) {
+            lit_handle_view_transition(lit_is_spectator());
+            lit_track_quad();
+        }
+        return;
+    }
+
+    // The local broadcast may not have sent its destination snapshot yet.
+    lit.match_rebase_pending = true;
+    lit.match_boundary_frame = cl.frame.number;
+}
+
 /* Detect a new local pickup by watching STAT_PICKUP_STRING.  The stat
  * holds the "you got X" configstring index for a few seconds after a
  * pickup, then clears to 0; a change to a new positive value is a fresh
@@ -1949,13 +1972,12 @@ void LiveIT_Frame(int msec)
         return;
     if (cls.state != ca_active)
         return;
-    if (cls.demo.playback)
-        return;   /* demo has its own (pre-scan) timers; live stays out */
 
     bool spectator = lit_is_spectator();
     lit_handle_view_transition(spectator);
     if (lit.clock_paused) {
-        lit.quad_rebase = true;
+        if (!cls.demo.playback)
+            lit.quad_rebase = true;
         return;  /* no pickup inference, expiry or warning sounds in timeout */
     }
     lit_observe_pickups(spectator);
@@ -2474,7 +2496,7 @@ void LiveIT_DrawHUD(int hud_width, int hud_height, int font_pic)
         return;
     if (!cl_it_hud || !cl_it_hud->integer)
         return;
-    if (cls.state != ca_active || cls.demo.playback)
+    if (cls.state != ca_active)
         return;
 
     unsigned now = lit_now();

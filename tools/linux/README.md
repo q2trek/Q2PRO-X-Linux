@@ -64,8 +64,14 @@ Both commands leave an existing `Q2PRO-X.desktop` without the installer marker u
 ## Updating the portable build
 
 Back up your settings and unpack the new archive into a fresh folder.
-Copy your Quake II PAKs and personal config files, or point `+set homedir`
-at your separate settings folder again. Keep the new binaries and libraries.
+Copy only your own Quake II PAKs (such as `pak0.pak` and `pak1.pak`) from
+the old game’s `baseq2/` to the new one, even if you keep settings separately.
+Leave any PAKs already in your separate profile’s `baseq2/` there.
+
+Copy your personal config files if you kept them in the game folder.
+For a separate profile, pass its existing absolute path to `+set homedir`
+as shown below. A relative path would point inside the new game folder.
+
 Do not copy old `.so` files or the old `lib/` folder. If you use the shortcut,
 run `./install-shortcut.sh` from the new game folder.
 
@@ -73,10 +79,10 @@ run `./install-shortcut.sh` from the new game folder.
 
 By default, the game keeps its settings in the game folder. To store settings
 (config files), demos, screenshots, the console log, and downloaded files in
-a separate folder, specify it at launch:
+a separate folder, substitute its absolute path in this example.
 
 ```sh
-./Q2PRO-X +set homedir my-settings
+./Q2PRO-X +set homedir "$HOME/Games/my-settings"
 ```
 
 The shortcut created by `install-shortcut.sh` does not save `+set homedir`.

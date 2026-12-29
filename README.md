@@ -1,4 +1,18 @@
-# Q2PRO-X 1.6.2 HF3 — source
+# Q2PRO-X for Linux x86-64
+
+This is an unofficial Linux port of [Q2PRO-X 1.6.2 HF3 by ly](https://github.com/Quake-Journey/Q2PRO-X-Source).
+
+Start with the [Linux build and launch guide](docs/porting/LINUX.md).
+You can compile the client and dedicated server with system libraries.
+To play, you also need the client resources and `pak0.pak` from your own copy of Quake II.
+
+[Русский](README_RU.md) · [Portable .tar.gz guide](tools/linux/README.md) (includes LiveKit voice chat and FFmpeg music)
+
+---
+
+## Upstream Windows x64 documentation
+
+The following instructions, including the updater and export manifest, describe the original Windows project.
 
 This repository contains the Windows x64 source of **Q2PRO-X 1.6.2 HF3 by ly**. The client extends Q2PRO with GL/GLES rendering (WGL and ANGLE/EGL), AVFX, contact effects, HUD and menus, OpenAL sound with a 32-bit bridge, LiveKit voice chat, online music via FFmpeg, demo browsing and playback, game statistics and the local game module.
 

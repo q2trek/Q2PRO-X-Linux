@@ -43,7 +43,7 @@ GNU General Public License for more details.
 #include "system/system.h"
 
 #if USE_CURL
-#include <curl/curl.h>
+#include "client/curl_protocols.h"
 #endif
 
 /* ============================================================ */
@@ -846,12 +846,14 @@ static bool queue_pending_request(void)
     curl_easy_setopt(pending.easy, CURLOPT_USERAGENT, com_version->string);
     curl_easy_setopt(pending.easy, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(pending.easy, CURLOPT_MAXREDIRS, 3L);
-    curl_easy_setopt(pending.easy, CURLOPT_PROTOCOLS_STR, "https,http");
+    CURLcode rc = CL_CurlSetHttpProtocols(pending.easy, true);
+    if (rc != CURLE_OK)
+        Com_Printf("Translation: cannot restrict HTTP protocols: %s\n", curl_easy_strerror(rc));
     long verbose_on = (cl_translate_debug && cl_translate_debug->integer > 0) ? 1L : 0L;
     curl_easy_setopt(pending.easy, CURLOPT_DEBUGFUNCTION, tr_curl_debug_cb);
     curl_easy_setopt(pending.easy, CURLOPT_VERBOSE, verbose_on);
 
-    if (curl_multi_add_handle(tr_multi, pending.easy) != CURLM_OK) {
+    if (rc != CURLE_OK || curl_multi_add_handle(tr_multi, pending.easy) != CURLM_OK) {
         cleanup_pending_http(false);
         pending.state = REQ_IDLE;
         return false;

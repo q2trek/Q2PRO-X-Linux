@@ -1359,6 +1359,9 @@ void Con_ToggleConsole_f(void);
 void Con_ClearTyping(void);
 void Con_Close(bool force);
 void Con_Popup(bool force);
+#ifndef _WIN32
+bool Con_IsInteractive(void);
+#endif
 void Con_SkipNotify(bool skip);
 void Con_RegisterMedia(void);
 void Con_CheckResize(void);

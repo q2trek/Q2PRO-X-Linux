@@ -49,5 +49,8 @@ bool SB_IsWorkspaceFull(void);
 void CL_RequestWatchedStatus(const netadr_t *address);
 bool SB_WatchFullRow(serverslot_t *slot);
 void SB_WatchFrame(void);
+#ifndef _WIN32
+void SB_WatchFocusLost(void);
+#endif
 bool SB_WatchReply(const netadr_t *address, const char *info, int players, unsigned sent);
 void SB_WatchDraw(int width, int height, qhandle_t font);

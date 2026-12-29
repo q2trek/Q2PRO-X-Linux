@@ -568,18 +568,21 @@ static void AL_WriteBinauralConfig(void)
     static const char *hrtf_mode_keys[] = { NULL, "full", "ambi1", "ambi2", "ambi3" };
     char path[MAX_OSPATH];
 
-    const char *root = sys_homedir && *sys_homedir->string ? sys_homedir->string : sys_basedir->string;
-    if (Q_concat(path, sizeof(path), root, "/alsoft.ini") >= sizeof(path)) {
+    if (!QAL_BinauralConfigPath(path, sizeof(path))) {
         Com_WPrintf("al_binaural: config path is too long\n");
         return;
     }
-#ifdef _WIN32
     qal_config_match_t match = QAL_CompareUserConfig(path);
     if (match == QAL_CONFIG_UNKNOWN)
         return;
-    bool user_config = match == QAL_CONFIG_SAME;
-    if (user_config) {
+    if (match == QAL_CONFIG_SAME) {
         Com_Printf("al_binaural: keeping user OpenAL config %s\n", path);
+        return;
+    }
+#ifndef _WIN32
+    int ret = FS_CreatePath(path);
+    if (ret < 0) {
+        Com_WPrintf("al_binaural: cannot create parent of %s: %s\n", path, Q_ErrorString(ret));
         return;
     }
 #endif

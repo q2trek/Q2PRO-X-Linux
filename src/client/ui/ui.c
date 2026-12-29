@@ -1019,6 +1019,9 @@ draw_cursor:
     // bright custom cursor would stay on screen as a static dot during a
     // dim pulse and defeat the burn-in protection)
     if ((r_config.flags & (QVF_FULLSCREEN | QVF_DESKTOPFS)) &&
+#ifndef _WIN32
+        !IN_NeedSystemPointer() &&
+#endif
         !SCR_OledCursorSuppressed()) {
         int x=uis.mouseCoords[0]+UI_MenuBookViewport().x;
         int y=uis.mouseCoords[1]+UI_MenuBookViewport().y;
@@ -1492,6 +1495,7 @@ void UI_Shutdown(void)
     PlayerModel_Free();
 
     UI_FreeMenus();
+    UI_FreeScript();
     UI_PersonalMenusShutdown();
     UI_OTXShutdown();
 

@@ -144,6 +144,7 @@ client_src = [
   'src/client/mod_ui.c',
   'src/common/q2prox_mod_ui.c',
   'src/client/q2prox_modscan.c',
+  'src/client/q2prox_feature.c',
   'src/client/mvd_nextfrag.c',
   'src/client/demo_analytics.c',
   'src/client/demo_item_timers.c',
@@ -200,7 +201,6 @@ client_src = [
   'src/client/console_chat_translate.c',
   'src/client/console_translate_overlay.c',
   'src/client/voicechat.c',
-  'src/client/voicechat_lk.cpp',
   'src/client/tent.c',
   'src/client/hitsound.c',
   'src/client/view.c',
@@ -374,6 +374,23 @@ game_src = [
 cc = meson.get_compiler('c')
 
 win32 = host_machine.system() == 'windows'
+linux = host_machine.system() == 'linux'
+voicechat_opt = get_option('voicechat')
+if voicechat_opt.enabled() and not (win32 or linux)
+  error('voicechat=enabled is not supported on this platform: LiveKit is not integrated')
+endif
+voicechat = (win32 and not voicechat_opt.disabled()) or (linux and voicechat_opt.enabled())
+
+otx_local_opt = get_option('otx-local')
+otx_linux = host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+if otx_local_opt.enabled() and not (win32 or otx_linux)
+  error('otx-local=enabled is not supported on this platform: local bots are not integrated')
+endif
+if win32 and otx_local_opt.disabled()
+  error('otx-local=disabled is not supported on Windows: the Windows client always includes local bots')
+endif
+otx_local = win32 or (otx_linux and otx_local_opt.enabled())
+
 x86 = host_machine.cpu_family() == 'x86'
 
 cpuremap = {
@@ -470,6 +487,8 @@ add_project_link_arguments(common_link_args, language: 'c')
 
 config = configuration_data()
 config.set10('USE_MAPGEN', get_option('mapgen'))
+config.set10('USE_VOICECHAT', voicechat)
+config.set10('USE_OTX_LOCAL', otx_local)
 
 texture_formats = []
 
@@ -601,7 +620,13 @@ if not avcodec_opt.disabled()
       endif
     endif
     if fav_ok and fav_hdr and fav_major.to_int() >= 59
-      ffmpeg_deps = [declare_dependency(compile_args: ['-I' + ffmpeg_incdir], dependencies: fav)]
+      if host_machine.system() == 'linux' and not system_wide
+        # Absolute library arguments make Meson add the build directory to RUNPATH.
+        ffmpeg_deps = [declare_dependency(compile_args: ['-I' + ffmpeg_incdir],
+          link_args: ['-L' + ffmpeg_libdir, '-lavcodec', '-lavformat', '-lavutil', '-lswresample', '-lswscale'])]
+      else
+        ffmpeg_deps = [declare_dependency(compile_args: ['-I' + ffmpeg_incdir], dependencies: fav)]
+      endif
       have_ffmpeg = true
       message('online music: using portable FFmpeg root ' + ffmpeg_root + ' (libavcodec major ' + fav_major + ')')
     elif avcodec_opt.enabled()
@@ -618,13 +643,15 @@ if have_ffmpeg
   client_src += ['src/client/cin.c', 'src/client/sound/ogg.c',
                  'src/client/sound/startup_intro_pack.c']
   client_deps += ffmpeg_deps
-  config.set10('USE_AVCODEC', true)
 endif
+config.set10('USE_AVCODEC', have_ffmpeg)
 
 if win32
   subdir('src/windows')
 else
   subdir('src/unix')
+  common_src += host_machine.system() == 'linux' ? files('src/unix/crash.c') : []
+  client_src += host_machine.system() == 'linux' ? ['src/unix/network_god_linux.c'] : []
 endif
 
 if get_option('client-gtv')
@@ -703,6 +730,8 @@ if get_option('game-abi-hack').require(x86 and cc.get_id() == 'gcc' and cc.has_a
 endif
 
 # LiveKit C++ SDK (built from source into deps/lk-sdk-build with GCC 14)
+if win32 and voicechat
+client_src += 'src/client/voicechat_lk.cpp'
 lk_inc = include_directories(
   'deps/client-sdk-cpp/include',
 )
@@ -777,11 +806,39 @@ lk_link_args = [
   '-labsl_bad_variant_access',
   meson.current_source_dir() / 'deps/lk-sdk-build/livekit_ffi.dll.a',
   '-Wl,--end-group',
-  '-lpthread',
-  '-lws2_32', '-lcrypt32', '-lbcrypt', '-liphlpapi', '-ladvapi32',
-  '-lsecur32', '-lwinmm', '-ldbghelp', '-luserenv',
-  '-lntdll', '-lole32', '-lmsdmo',
 ]
+elif voicechat
+  if not curl.found()
+    error('voicechat=enabled requires libcurl')
+  endif
+  if not openal.found()
+    error('voicechat=enabled requires OpenAL')
+  endif
+  lk_root = 'deps/lk-sdk-linux'
+  lk_fs = import('fs')
+  if not (lk_fs.is_file(lk_root / 'include/livekit/livekit.h') and
+          lk_fs.is_file(lk_root / 'lib/liblivekit.so') and
+          lk_fs.is_file(lk_root / 'lib/liblivekit_ffi.so'))
+    error('voicechat=enabled requires the patched LiveKit SDK in ' + lk_root)
+  endif
+  client_src += 'src/client/voicechat_lk.cpp'
+  lk_inc = include_directories(lk_root / 'include')
+  lk_link_args = ['-L' + meson.current_source_dir() / lk_root / 'lib', '-llivekit']
+else
+  lk_inc = []
+  lk_link_args = []
+endif
+
+win_client_link_args = []
+if win32
+  # Keep the HF8 system library order for both voice profiles.
+  win_client_link_args = [
+    '-lpthread',
+    '-lws2_32', '-lcrypt32', '-lbcrypt', '-liphlpapi', '-ladvapi32',
+    '-lsecur32', '-lwinmm', '-ldbghelp', '-luserenv',
+    '-lntdll', '-lole32', '-lmsdmo',
+  ]
+endif
 
 # MAPGEN-1: the SEAM, which is what the client is allowed to have.
 #
@@ -869,12 +926,17 @@ faq_header = custom_target('cvar-browser-faq',
   input: faq_source, output: 'q2prox_faq_data.h', depfile: 'q2prox_faq_data.d',
   command: [faq_python, '-X', 'utf8', '-B', files('tools/build_cvar_faq.py'), meson.project_source_root(),
             '--input', '@INPUT@', '--output', '@OUTPUT@', '--depfile', '@DEPFILE@'])
+client_build_rpath = ''
+if not win32 and not system_wide and (have_ffmpeg or voicechat)
+  client_build_rpath = '$ORIGIN/lib'
+endif
 executable('Q2PRO-X', common_src, client_src, refresh_src, faq_header,
   dependencies:          common_deps + client_deps,
   include_directories:   ['inc', lk_inc],
   gnu_symbol_visibility: 'hidden',
   win_subsystem:         'windows,6.0',
-  link_args:             exe_link_args + lk_link_args,
+  link_args:             exe_link_args + lk_link_args + win_client_link_args,
+  build_rpath:           client_build_rpath,
   c_args:                ['-DUSE_CLIENT=1', '-DUSE_REF=1', engine_args],
   install:               system_wide,
 )
@@ -918,7 +980,7 @@ executable('q2proded', common_src, server_src,
 # A crash report from a stripped DLL is an address and nothing else.  The map is
 # a link-time side effect - the DLL is byte-identical with or without it - and it
 # turns `gamex86_64 + 0x2f11` into `ai_charge + 0x11` without rebuilding anything.
-game_link_args = dll_link_args + ['-Wl,-Map=gamex86_64.map']
+game_link_args = dll_link_args + cc.get_supported_link_arguments('-Wl,-Map=gamex86_64.map')
 
 shared_library('game' + cpu, game_src,
   name_prefix:           '',

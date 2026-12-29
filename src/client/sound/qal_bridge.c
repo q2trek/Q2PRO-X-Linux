@@ -2279,7 +2279,10 @@ static void QALB_Info_f(void)
 
 #else /* !_WIN32 */
 
-void QALB_RegisterCvars(void) {}
+void QALB_RegisterCvars(void)
+{
+    Cvar_Get("al_bridge_device", "", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
+}
 int QALB_Init(qal_accept_t accept, qal_active_t *active, char *err, size_t errlen)
 {
     (void)accept;

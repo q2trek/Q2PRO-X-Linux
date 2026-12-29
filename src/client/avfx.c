@@ -26,6 +26,7 @@ GNU General Public License for more details.
  */
 
 #include "client/esports.h"
+#include "client/q2prox_feature.h"
 #include "client.h"
 #include "avfx.h"
 #include "avfx_preset_generator.h"
@@ -61815,9 +61816,12 @@ void CL_AVFX_Init(void)
      * CL_AVFX_AddFrameVisuals.  Affinity / ecores stay LATCH because
      * they're rare and pthread_setaffinity is fragile under live
      * threads. */
+    int affinity_flags = CVAR_LATCH;
+    if (!Q2PROX_FeatureAvailable(QFEAT_AVFX_CPU_AFFINITY))
+        affinity_flags |= AVFX_FLAGS;
     cl_avfx_cpu_workers     = Cvar_Get("cl_avfx_cpu_workers",     "-1", 0);
-    cl_avfx_cpu_affinity    = Cvar_Get("cl_avfx_cpu_affinity",    "1",  CVAR_LATCH);
-    cl_avfx_cpu_ecores      = Cvar_Get("cl_avfx_cpu_ecores",      "1",  CVAR_LATCH);
+    cl_avfx_cpu_affinity    = Cvar_Get("cl_avfx_cpu_affinity",    "1",  affinity_flags);
+    cl_avfx_cpu_ecores      = Cvar_Get("cl_avfx_cpu_ecores",      "1",  affinity_flags);
 
     /* Phase 1 worker pool — persistent threads created here, joined
      * in CL_AVFX_Shutdown.  `cl_avfx_cpu_workers` is hot-reloadable

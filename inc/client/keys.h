@@ -135,10 +135,12 @@ void    Key_Event(unsigned key, bool down, unsigned time);
 void    Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time);
 void    Key_Event2(unsigned key, bool down, unsigned time);
 void    Key_CharEvent(int key);
-/* Q2PRO-X 2026-04-27: Unicode text input. UTF-8-encoded bytes for ONE
- * codepoint (1..4 bytes). Routes to the active text destination
- * (console / chat). Codepoints < 0x80 are ignored to avoid duplicating
- * the legacy ASCII synth path. */
+bool    Key_TextEventsActive(void);
+#ifndef _WIN32
+void    Key_SetTextEventsActive(bool active);
+void    Key_SdlKeyEvent(unsigned key, unsigned ui_key, bool down, bool repeat, unsigned time);
+#endif
+/* Route one NUL-terminated UTF-8 codepoint to the active text field. */
 void    Key_TextEvent(const char *utf8);
 
 bool        Key_GetOverstrikeMode(void);

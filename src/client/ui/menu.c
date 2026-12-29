@@ -1860,6 +1860,12 @@ static int Field_Text(menuField_t *f, const char *utf8)
     if ((f->generic.flags & QMF_AVFX_CUSTOM_PRESET_NAME) && !f->editing)
         return QMS_NOTHANDLED;
 
+#ifndef _WIN32
+    // SDL text events bypass Field_Char and its numeric filter.
+    if ((f->generic.flags & QMF_NUMBERSONLY) && !Field_TestKey(f, (byte)*utf8))
+        return QMS_BEEP;
+#endif
+
     ret = IF_TextEvent(&f->field, utf8);
     if (ret && f->generic.change) {
         f->generic.change(&f->generic);
@@ -1999,6 +2005,7 @@ static void SpinControl_Free(menuSpinControl_t *s)
     }
     Z_Free(s->itemnames);
     Z_Free(s->itemnames_ru);
+    Z_Free(s->choice_source);
     Z_Free(s);
 }
 
@@ -2245,6 +2252,7 @@ static void Pairs_Free(menuSpinControl_t *s)
     Z_Free(s->itemnames);
     Z_Free(s->itemvalues);
     Z_Free(s->itemnames_ru);
+    Z_Free(s->choice_source);
     Z_Free(s);
 }
 

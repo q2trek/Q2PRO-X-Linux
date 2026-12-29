@@ -28,6 +28,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/zone.h"
 #include "common/q2prox_config_ownership.h"
 #include "client/client.h"
+#if USE_CLIENT
+#include "client/q2prox_feature.h"
+#endif
 
 cvar_t  *cvar_vars;
 static unsigned cvar_registry_generation;
@@ -224,8 +227,13 @@ void Cvar_Variable_g(genctx_t *ctx)
 {
     cvar_t *c;
 
-    for (c = cvar_vars; c; c = c->next)
+    for (c = cvar_vars; c; c = c->next) {
+#if USE_CLIENT
+        if (Q2PROX_NameHidden(c->name))
+            continue;
+#endif
         Prompt_AddMatch(ctx, c->name);
+    }
 }
 
 void Cvar_Default_g(genctx_t *ctx)
@@ -1678,10 +1686,17 @@ static void Cvar_Reset_c(genctx_t *ctx, int argnum)
 {
     cvar_t *var;
 
-    if (argnum == 1)
-        for (var = cvar_vars; var; var = var->next)
-            if (strcmp(var->latched_string ? var->latched_string : var->string, var->default_string))
-                Prompt_AddMatch(ctx, var->name);
+    if (argnum != 1)
+        return;
+    for (var = cvar_vars; var; var = var->next) {
+        if (!strcmp(var->latched_string ? var->latched_string : var->string, var->default_string))
+            continue;
+#if USE_CLIENT
+        if (Q2PROX_NameHidden(var->name))
+            continue;
+#endif
+        Prompt_AddMatch(ctx, var->name);
+    }
 }
 
 static void Cvar_ResetAll_f(void)

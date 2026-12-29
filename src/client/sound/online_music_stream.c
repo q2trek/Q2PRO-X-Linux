@@ -110,7 +110,7 @@ static size_t oms_curl_write(char *ptr, size_t sz, size_t nm, void *ud)
 }
 
 #if USE_CURL
-#include <curl/curl.h>
+#include "client/curl_protocols.h"
 static int oms_curl_progress(void *u, curl_off_t dt, curl_off_t dn, curl_off_t ut, curl_off_t un)
 {
     (void)u; (void)dt; (void)dn; (void)ut; (void)un;
@@ -124,14 +124,20 @@ static void *oms_worker_func(void *arg)
 #if USE_CURL
     CURL *curl = curl_easy_init();
     if (curl) {
+        CURLcode rc = CL_CurlSetHttpProtocols(curl, true);
+        if (rc != CURLE_OK) {
+            Com_Printf("[online_music] download cannot restrict HTTP protocols: %s\n", curl_easy_strerror(rc));
+            curl_easy_cleanup(curl);
+            curl = NULL;
+        }
+    }
+    if (curl) {
         long connect_to = cl_music_online_connect_timeout_sec ? cl_music_online_connect_timeout_sec->integer : 5;
         long low_speed_time = cl_music_online_network_timeout_sec ? cl_music_online_network_timeout_sec->integer : 10;
 
         curl_easy_setopt(curl, CURLOPT_URL, oms_url);
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-        curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
-        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_to);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, low_speed_time);

@@ -6,6 +6,7 @@
 #include "../client.h"
 #include "personal_menu_store.h"
 #include "common/files.h"
+#include "client/q2prox_feature.h"
 #include "client/ru_input.h"
 #include "../cvar_browser.h"
 #include "../q2prox_cvar_info.h"
@@ -75,6 +76,45 @@ static menuSound_t mounted_category(menuCommon_t *it) { return QMS_NOTHANDLED; }
 static void build_position(menuFrameWork_t *m);
 
 static bool custom_entry(const pm_entry_t *e) { return e->menu[0] == '@'; }
+static menuCommon_t *resolve(const pm_entry_t *e);
+
+static bool entry_hidden(const pm_entry_t *e)
+{
+    if (custom_entry(e))
+        return Q2PROX_NameHidden(e->key) ||
+            (!strcmp(e->menu, "@quick") && Q2PROX_QuickCommand_Hidden(e->key));
+    if (Q2PROX_NameHidden(e->menu))
+        return true;
+
+    if (UI_ScriptRowHidden(e->menu, e->key) && !resolve(e))
+        return true;
+    if (!strncmp(e->key, "action:", 7))
+        return Cmd_ActionHidden(e->key + 7);
+    if (!strncmp(e->key, "bind:", 5))
+        return Cmd_ActionHidden(e->key + 5);
+    if (strncmp(e->key, "range:", 6) && !Q_isdigit(e->key[0]))
+        return false;
+    const char *name = strchr(e->key, ':');
+    if (!name)
+        return false;
+    name++;
+    char cvar[MAX_QPATH];
+    size_t len = strcspn(name, ":");
+    if (len >= sizeof(cvar))
+        return false;
+    memcpy(cvar, name, len);
+    cvar[len] = 0;
+    return Q2PROX_NameHidden(cvar);
+}
+
+static int visible_entries(const pm_group_t *group, int entries[PM_ENTRIES])
+{
+    int count = 0;
+    for (int i = 0; i < group->count; i++)
+        if (!entry_hidden(&group->entries[i]))
+            entries[count++] = i;
+    return count;
+}
 
 static bool entry_live(const pm_entry_t *e, const menuCommon_t *source)
 {
@@ -120,7 +160,13 @@ static bool item_key(const menuCommon_t *it, char *key, size_t size)
         n = Q_snprintf(key, size, "range:%s:%.9g:%.9g:%.9g", cv->name,
                        s->minvalue, s->maxvalue, s->step);
     } else if (cv) {
-        n = Q_snprintf(key, size, "%d:%s", it->type, cv->name);
+        menuType_t type = it->type;
+        if (type == MTYPE_PAIRS) {
+            const menuChoiceSource_t *source = ((const menuSpinControl_t *)it)->choice_source;
+            if (source)
+                type = source->type;
+        }
+        n = Q_snprintf(key, size, "%d:%s", type, cv->name);
         if (it->type == MTYPE_BITFIELD || it->type == MTYPE_TOGGLE) {
             const menuSpinControl_t *s = (const menuSpinControl_t *)it;
             n += Q_snprintf(key + min((size_t)n, size - 1), size - min((size_t)n, size - 1),
@@ -584,12 +630,24 @@ static menuSound_t save_name(menuCommon_t *it)
 
 static menuSound_t move_entry(menuCommon_t *it)
 {
-    pm_store_t *d = draft_store();
-    int index = pm.edit_kind == RENAME_ENTRY ? pm.entry : pm.group;
-    int count = pm.edit_kind == RENAME_ENTRY ? d->groups[pm.group].count : d->count;
+    bool entry = pm.edit_kind == RENAME_ENTRY;
+    int index = entry ? pm.entry : pm.group;
     int to = index + it->id;
-    if (to < 0 || to >= count) { Z_Free(d); return QMS_BEEP; }
-    if (pm.edit_kind == RENAME_ENTRY) {
+    if (entry) {
+        int entries[PM_ENTRIES];
+        int count = visible_entries(&pm.store->groups[pm.group], entries);
+        int pos = 0;
+        while (pos < count && entries[pos] != index)
+            pos++;
+        if (pos == count || pos + it->id < 0 || pos + it->id >= count)
+            return QMS_BEEP;
+        to = entries[pos + it->id];
+    } else if (to < 0 || to >= pm.store->count) {
+        return QMS_BEEP;
+    }
+
+    pm_store_t *d = draft_store();
+    if (entry) {
         pm_entry_t tmp = d->groups[pm.group].entries[index];
         d->groups[pm.group].entries[index] = d->groups[pm.group].entries[to];
         d->groups[pm.group].entries[to] = tmp;
@@ -600,7 +658,7 @@ static menuSound_t move_entry(menuCommon_t *it)
     }
     bool ok = save_store(d); Z_Free(d);
     if (!ok) { it->parent->status = pm.message; return QMS_BEEP; }
-    if (pm.edit_kind == RENAME_ENTRY) pm.entry = to; else pm.group = to;
+    if (entry) pm.entry = to; else pm.group = to;
     it->parent->status = (char *)tr("Order saved.", "Порядок сохранён.");
     return QMS_MOVE;
 }
@@ -954,7 +1012,8 @@ static void personal_search_open(ui_search_location_t loc, const char *name)
 {
     if (!pm.store || loc.page < 0 || loc.page >= pm.store->count) return;
     pm_group_t *group = &pm.store->groups[loc.page];
-    if (loc.row >= group->count) return;
+    int entries[PM_ENTRIES];
+    if (loc.row >= visible_entries(group, entries)) return;
     UI_PushMenu(&pm.views[ROOT]);
     if (uis.activeMenu != &pm.views[ROOT]) return;
     pm.group = loc.page;
@@ -979,8 +1038,10 @@ void UI_PersonalSearchCatalog(void)
         const pm_group_t *group = &pm.store->groups[g];
         ui_search_location_t loc = {.page=g, .row=-1};
         UI_SearchCatalogRow(tr("My menus", "Моё меню"), group->name, NULL, NULL, loc, personal_search_open);
-        for (int i = 0; i < group->count; i++) {
-            const pm_entry_t *e = &group->entries[i];
+        int entries[PM_ENTRIES];
+        int count = visible_entries(group, entries);
+        for (int i = 0; i < count; i++) {
+            const pm_entry_t *e = &group->entries[entries[i]];
             menuCommon_t *src = resolve(e);
             const char *en = e->alias[0] ? e->alias : src ? src->name : e->label;
             const char *ru = e->alias[0] ? NULL : src ? src->name_ru : e->label_ru;
@@ -1551,6 +1612,7 @@ static bool build_view_contents(menuFrameWork_t *m)
     int count = 0;
     const char *title = "";
     int groups[PM_GROUPS];
+    int entries[PM_ENTRIES];
     if (view == ROOT || view == PICKER || view == PARENT_PICK || view == PARENT_LIST) {
         count = pm.store->count;
         for (int i = 0; i < count; i++) groups[i] = i;
@@ -1572,7 +1634,7 @@ static bool build_view_contents(menuFrameWork_t *m)
         if (pm.group < 0 || pm.group >= pm.store->count) {
             action(m, "Back", "Назад", back, 0); return true;
         }
-        count = pm.store->groups[pm.group].count;
+        count = visible_entries(&pm.store->groups[pm.group], entries);
         title = view == GROUP ? pm.store->groups[pm.group].name : tr("Manage items", "Управление пунктами");
     } else if (view == EDIT) {
         title = pm.edit_kind <= NEW_AND_ADD ? tr("Create group", "Создать раздел") :
@@ -1695,8 +1757,8 @@ static bool build_view_contents(menuFrameWork_t *m)
                 action(m, pm.store->groups[groups[i]].name, NULL,
                     view == PICKER ? pick_group : view == PARENT_PICK ? parent_pick : open_group, groups[i]);
             else if (view == MANAGE)
-                action(m, entry_name(&pm.store->groups[pm.group].entries[i]), NULL, edit_entry, i);
-            else append_control(m, &pm.store->groups[pm.group].entries[i], i);
+                action(m, entry_name(&pm.store->groups[pm.group].entries[entries[i]]), NULL, edit_entry, entries[i]);
+            else append_control(m, &pm.store->groups[pm.group].entries[entries[i]], entries[i]);
         }
         if (!count) add(m, sizeof(menuSeparator_t), MTYPE_SEPARATOR,
             editing() ? "Add settings while menu editing is enabled." : "No personal settings here yet.",

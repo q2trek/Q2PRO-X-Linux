@@ -109,13 +109,14 @@ static void load_best(void)
     for (int k = 0; k < (int)q_countof(records); k++) {
         const char *s = records[k]->string;
         if (!*s) { run.slot=k; continue; }
+        if (strspn(s,"0123456789abcdefABCDEF")!=8 || s[8]!=':') continue;
         char *end;
-        unsigned hash=(unsigned)strtoul(s,&end,16);
-        if (hash!=run.fingerprint || end==s) continue;
+        if (strtoul(s,&end,16)!=run.fingerprint || end!=s+8) continue;
         int split[ROUTE_CAP]={0};
         for (int j=1; j<run.count; j++) {
             if (*end!=':') return;
             s=end+1;
+            if (!Q_isdigit(*s)) return;
             long v=strtol(s,&end,10);
             if (s==end || v<=split[j-1] || v>3600000) return;
             split[j]=(int)v;

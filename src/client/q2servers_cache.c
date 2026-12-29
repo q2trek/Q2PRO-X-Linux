@@ -3,7 +3,7 @@
 #include "common/files.h"
 #include <time.h>
 #if USE_CURL
-#include <curl/curl.h>
+#include "client/curl_protocols.h"
 static CURLM *multi;
 static CURL *easy;
 #endif
@@ -79,11 +79,16 @@ void Q2SC_Start(const char *url)
 #if USE_CURL
     multi = curl_multi_init(); easy = curl_easy_init();
     if (!multi || !easy) return;
+    CURLcode rc = CL_CurlSetHttpProtocols(easy, true);
+    if (rc != CURLE_OK) {
+        Com_Printf("q2servers: cannot restrict HTTP protocols: %s\n", curl_easy_strerror(rc));
+        curl_easy_cleanup(easy);
+        easy = NULL;
+        return;
+    }
     cvar_t *timeout = Cvar_Get("cl_serverbrowser_master_timeout", "4", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
     long seconds = saved_count ? Q_clip(timeout->integer, 1, 60) : Q_clip(Cvar_VariableInteger("cl_http_blocking_timeout"), 4, 60);
     curl_easy_setopt(easy, CURLOPT_URL, url);
-    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(easy, CURLOPT_MAXREDIRS, 3L);
     curl_easy_setopt(easy, CURLOPT_TIMEOUT, seconds);

@@ -146,7 +146,7 @@ static void pointer_handle_enter(void *data, struct wl_pointer *pointer,
         wl.pointer_enter_serial = serial;
         wl.pointer_focus = true;
         set_cursor();
-        UI_MouseEvent(wl_fixed_to_int(sx * wl.scale_factor),
+        CL_MouseEvent(wl_fixed_to_int(sx * wl.scale_factor),
                       wl_fixed_to_int(sy * wl.scale_factor));
     }
 }
@@ -162,7 +162,7 @@ static void pointer_handle_motion(void *data, struct wl_pointer *pointer,
                                   uint32_t time, wl_fixed_t sx, wl_fixed_t sy)
 {
     if (wl.pointer_focus) {
-        UI_MouseEvent(wl_fixed_to_int(sx * wl.scale_factor),
+        CL_MouseEvent(wl_fixed_to_int(sx * wl.scale_factor),
                       wl_fixed_to_int(sy * wl.scale_factor));
     }
 }
@@ -870,9 +870,10 @@ static void *get_proc_addr(const char *sym)
     return eglGetProcAddress(sym);
 }
 
-static void swap_buffers(void)
+static vid_present_result_t swap_buffers(void)
 {
-    eglSwapBuffers(wl.egl_display, wl.egl_surface);
+    bool ok = eglSwapBuffers(wl.egl_display, wl.egl_surface);
+    return (vid_present_result_t){ ok, ok ? 0 : (unsigned long)eglGetError() };
 }
 
 
@@ -894,7 +895,7 @@ static void handle_relative_motion(void *data, struct zwp_relative_pointer_v1 *z
     if (Key_GetDest() & KEY_MENU) {
         wl.abs_mouse_x = Q_clip(wl.abs_mouse_x + dx, 0, wl_fixed_from_int(wl.width * wl.scale_factor) - 1);
         wl.abs_mouse_y = Q_clip(wl.abs_mouse_y + dy, 0, wl_fixed_from_int(wl.height * wl.scale_factor) - 1);
-        UI_MouseEvent(wl_fixed_to_int(wl.abs_mouse_x), wl_fixed_to_int(wl.abs_mouse_y));
+        CL_MouseEvent(wl_fixed_to_int(wl.abs_mouse_x), wl_fixed_to_int(wl.abs_mouse_y));
     }
 
     wl.rel_mouse_x += dx_unaccel;

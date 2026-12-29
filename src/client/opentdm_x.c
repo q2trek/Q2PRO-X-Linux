@@ -1,5 +1,6 @@
 #include "client.h"
 #include "client/opentdm_x.h"
+#include "client/q2prox_feature.h"
 #include "client/q2prox_modscan.h"
 
 bool SV_OTX_Snapshot(q2px_otx_state_t *state);
@@ -163,7 +164,10 @@ void CL_OTX_Init(void)
         {"cl_otx_bot5_skill","50"},{"cl_otx_bot5_seed","5"},{"cl_otx_bot5_profile","noob"}
     };
     for(unsigned i=0;i<q_countof(vars);i++)Cvar_Get(vars[i].name,vars[i].value,CVAR_ARCHIVE|CVAR_Q2PROXCFG_GLOBAL);
-    Cmd_AddCommand("otx_start_local",start_local);Cmd_AddCommand("otx_apply",apply_staged);
+    if (Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL)) {
+        Cmd_AddCommand("otx_start_local",start_local);
+        Cmd_AddCommand("otx_menu",open_menu);
+    }
+    Cmd_AddCommand("otx_apply",apply_staged);
     Cmd_AddCommand("otx_save",session_file);Cmd_AddCommand("otx_load",session_file);
-    Cmd_AddCommand("otx_menu",open_menu);
 }

@@ -48,8 +48,9 @@ void FragFeed_OnServerStatus(const netadr_t *from, const char *info)
     const char *value = Info_ValueForKey(info, "dmflags");
     if (!value || !*value) return;
     char *end;
+    errno = 0;
     long flags = strtol(value, &end, 10);
-    if (*end || flags < 0 || flags > INT_MAX) return;
+    if (errno == ERANGE || end == value || *end || flags < 0 || flags > INT_MAX) return;
     ff_teamflags = flags;
     ff_teamflags_known = true;
 }
@@ -356,7 +357,7 @@ void FragFeed_Draw(int width, int height, float hud_scale,
         R_DrawFill32(8, y - 6, width - 16, stride * 4 + 4,
                      MakeColor(28, 36, 46, Q_rint(alpha * 245)));
     }
-    bool ru = Cvar_VariableInteger("cl_console_utf8_ru") != 0;
+    bool ru = CL_RussianDisplayEnabled();
     if (preview) {
         R_SetColor(FF_Color(FF_COLOR, alpha));
         const char *title = ru ? "Предпросмотр · демонстрационные имена" : "Preview · sample names";

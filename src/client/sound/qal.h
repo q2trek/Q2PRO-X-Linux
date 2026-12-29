@@ -173,7 +173,7 @@ typedef struct {
 typedef bool (*qal_accept_t)(char *err, size_t errlen);
 
 void QAL_RegisterCvars(void);
-#ifdef _WIN32
+bool QAL_BinauralConfigPath(char *path, size_t size);
 typedef enum {
     QAL_CONFIG_SAME,
     QAL_CONFIG_DISTINCT,
@@ -181,13 +181,13 @@ typedef enum {
 } qal_config_match_t;
 
 qal_config_match_t QAL_CompareUserConfig(const char *path);
-#endif
 int QAL_Init(qal_accept_t accept);
 void QAL_Shutdown(void);
 int QAL_GetSampleRate(void);
 int QAL_RequestedFrequency(void);
 void QAL_BuildAttrs(int *attrs, int max);
 int QAL_LastResult(void);
+int QAL_EffectiveProvider(void);
 bool QAL_RequestIsExplicit(void);
 bool QAL_RunningMatchesChoice(void);
 const char *QAL_GetDeviceList(void);

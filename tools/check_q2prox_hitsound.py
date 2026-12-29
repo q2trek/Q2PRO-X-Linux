@@ -82,6 +82,14 @@ int main(void){
  cls.realtime+=400;CL_HitSound_BeginServerMessage();fire(MZ_RAILGUN);contact(enemy);expect(0);
  assert(CL_FightResult(label,sizeof(label)) && !strcmp(label,"RG  1/1  ~100%"));checks++;
  cls.realtime+=3001;assert(!CL_FightResult(label,sizeof(label)));checks++;
+ const struct{int flash;const char *hit,*miss;} volley[]={{MZ_MACHINEGUN,"MG  1/1  ~100%","MG  1/2  ~50%"},
+  {MZ_CHAINGUN1,"CG  1/1  ~100%","CG  1/2  ~50%"},{MZ_SHOTGUN,"SG  1/1  ~100%","SG  1/2  ~50%"}};
+ for(int i=0;i<3;i++){
+  cls.realtime+=900;CL_HitSound_BeginServerMessage();fire(volley[i].flash);contact(enemy);contact(enemy);expect(0);
+  assert(CL_FightResult(label,sizeof(label)) && !strcmp(label,volley[i].hit));checks++;
+  cls.realtime+=900;CL_HitSound_BeginServerMessage();fire(volley[i].flash);expect(0);
+  assert(CL_FightResult(label,sizeof(label)) && !strcmp(label,volley[i].miss));checks++;
+ }
  for(int i=0;i<3;i++){
   setup();enabled.integer=0;cls.demo.playback=(i==0);server.integer=i==1?ss_broadcast:0;
   cl.frame.ps.stats[STAT_SPECTATOR]=(i==2);
@@ -216,7 +224,7 @@ def main():
     if hasattr(ctypes,'windll'):ctypes.windll.kernel32.SetErrorMode(0x8003)
     c=a.out/'hitsound.c';exe=a.out/'hitsound.exe';c.write_text(harness(),encoding='utf-8')
     subprocess.run([a.cc,'-std=c11','-O0','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-       '-DUSE_CLIENT=1','-DUSE_LITTLE_ENDIAN=1','-I',str(ROOT/'inc'),str(c),'-o',str(exe)],check=True)
+       '-DUSE_CLIENT=1','-DUSE_LITTLE_ENDIAN=1','-I',str(ROOT/'inc'),str(c),'-lm','-o',str(exe)],check=True)
     r=subprocess.run([str(exe)],capture_output=True,text=True)
     if r.returncode:raise RuntimeError(r.stdout+r.stderr)
     print(r.stdout.strip())

@@ -319,7 +319,9 @@ static struct {
     int         result_port;        /* -1 when no winner was applied        */
     int         result_rtt_ms;      /* -1 when unknown                      */
     char        result_reason[96];
-} nap;
+} nap = {
+    .probes = { [0 ... NAP_ABS_MAX_CANDIDATES - 1] = { .sock = -1 } },
+};
 
 static void nap_publish_result(int mode, int port, int rtt_ms, const char *reason)
 {

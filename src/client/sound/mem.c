@@ -32,7 +32,7 @@ OGG loading
 ===============================================================================
 */
 
-#ifdef USE_AVCODEC
+#if USE_AVCODEC
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>

@@ -250,7 +250,6 @@ all generated files (savegames, screenshots, demos, config files) will be saved 
 
 */
 
-#ifdef _WIN32
 char *FS_ReplaceSeparators(char *s, int separator)
 {
     char *p;
@@ -265,7 +264,6 @@ char *FS_ReplaceSeparators(char *s, int separator)
 
     return s;
 }
-#endif
 
 static inline bool validate_char(int c)
 {
@@ -2826,6 +2824,7 @@ const char *Q2PROX_FS_ReplaceErrorClass(unsigned long e)
 {
     switch (e) {
     case 0:                         return "success";
+#ifdef _WIN32
     case ERROR_SHARING_VIOLATION:   return "another process is holding the file";
     case ERROR_LOCK_VIOLATION:      return "the file is locked by another process";
     case ERROR_ACCESS_DENIED:       return "access denied";
@@ -2833,6 +2832,7 @@ const char *Q2PROX_FS_ReplaceErrorClass(unsigned long e)
     case ERROR_FILE_NOT_FOUND:      return "the temporary file disappeared";
     case ERROR_DISK_FULL:           return "the disk is full";
     case ERROR_WRITE_PROTECT:       return "the destination is write-protected";
+#endif
     default:                        return "unexpected filesystem error";
     }
 }
@@ -4763,7 +4763,7 @@ static void free_search_path(searchpath_t *path)
 // switch. The installed game's search paths and console variables stay live.
 int FS_LoadFileForGame(const char *game, const char *path, void **out)
 {
-    if (!game || !*game || !strcmp(game, BASEGAME))
+    if (!game || !*game || !Q_stricmp(game, BASEGAME))
         return load_file_from(path, out, FS_PATH_BASE, TAG_FILESYSTEM, fs_base_searchpaths);
     if (!strcmp(game, FS_ActiveGame()))
         return FS_LoadFile(path, out);
@@ -4771,8 +4771,10 @@ int FS_LoadFileForGame(const char *game, const char *path, void **out)
         return Q_ERR_INVALID_PATH;
     searchpath_t *paths = fs_base_searchpaths;
     char directory[MAX_OSPATH];
-    const char *home = sys_homedir->string;
-    mount_game_dir(FS_PATH_GAME | FS_DIR_BASE, sys_basedir->string, game, *home, directory, &paths);
+    const char *base = sys_basedir->string, *home = sys_homedir->string;
+    if (strlen(game) + max(strlen(base), strlen(home)) + 2 > sizeof(directory))
+        return Q_ERR(ENAMETOOLONG);
+    mount_game_dir(FS_PATH_GAME | FS_DIR_BASE, base, game, *home, directory, &paths);
     if (*home)
         mount_game_dir(FS_PATH_GAME | FS_DIR_HOME, home, game, false, directory, &paths);
     int len = load_file_from(path, out, 0, TAG_FILESYSTEM, paths);

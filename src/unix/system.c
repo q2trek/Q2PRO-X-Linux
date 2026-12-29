@@ -24,6 +24,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if USE_REF
 #include "client/video.h"
 #endif
+#if defined(__linux__) && USE_CLIENT && USE_VOICECHAT
+#include "../client/voicechat_lk.h"
+#endif
 #include "system/system.h"
 #include "tty.h"
 
@@ -37,6 +40,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#ifdef __linux__
+#include <elf.h>
+#include <sys/wait.h>
+#endif
 
 #if USE_SDL
 #include <SDL.h>
@@ -50,6 +57,10 @@ static pthread_t main_thread;
 cvar_t  *sys_basedir;
 cvar_t  *sys_libdir;
 cvar_t  *sys_homedir;
+
+#ifdef __linux__
+static cvar_t   *sys_exitonerror;
+#endif
 
 #if USE_SYSCON
 extern cvar_t   *console_prefix;
@@ -78,14 +89,78 @@ bool Sys_IsMainThread(void)
 }
 #endif
 
-// Q2PRO-X: Non-Windows stub. The Russian display-localization baseline
-// branch only wires up automatic enablement on Russian-localized Windows;
-// other platforms default to English/legacy unless the user explicitly
-// sets cl_console_utf8_ru 1. Revisit if we ever ship a first-class
-// cross-platform locale detection path.
+#ifdef __linux__
+static bool is_russian_locale(const char *locale)
+{
+    return strcspn(locale, "_.@") == 2 && !strncmp(locale, "ru", 2);
+}
+#endif
+
 bool Sys_IsUILocaleRussian(void)
 {
+#ifdef __linux__
+    static const char *const locale_vars[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
+
+    for (size_t i = 0; i < q_countof(locale_vars); i++) {
+        const char *locale = getenv(locale_vars[i]);
+        if (locale && *locale)
+            return is_russian_locale(locale);
+    }
+#endif
     return false;
+}
+
+// Native game modules here are ELF; a PE header is only ever read to decide on
+// the Win64 game32 bridge, which does not exist on this platform.
+unsigned Sys_GetPEMachine(const char *path)
+{
+    return 0;
+}
+
+#ifdef __linux__
+#if defined(__x86_64__)
+#define GAME_ELF_MACHINE EM_X86_64
+#elif defined(__i386__)
+#define GAME_ELF_MACHINE EM_386
+#elif defined(__aarch64__)
+#define GAME_ELF_MACHINE EM_AARCH64
+#elif defined(__arm__)
+#define GAME_ELF_MACHINE EM_ARM
+#elif defined(__riscv)
+#define GAME_ELF_MACHINE EM_RISCV
+#else
+#define GAME_ELF_MACHINE EM_NONE
+#endif
+
+#if UINTPTR_MAX == UINT64_MAX
+typedef Elf64_Ehdr game_elf_header_t;
+#define GAME_ELF_CLASS ELFCLASS64
+#else
+typedef Elf32_Ehdr game_elf_header_t;
+#define GAME_ELF_CLASS ELFCLASS32
+#endif
+
+#if USE_LITTLE_ENDIAN
+#define GAME_ELF_DATA ELFDATA2LSB
+#else
+#define GAME_ELF_DATA ELFDATA2MSB
+#endif
+#endif
+
+bool Sys_IsGameELF(int fd)
+{
+#ifdef __linux__
+    game_elf_header_t hdr;
+    return pread(fd, &hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr) &&
+           !memcmp(hdr.e_ident, ELFMAG, SELFMAG) &&
+           hdr.e_ident[EI_CLASS] == GAME_ELF_CLASS &&
+           hdr.e_ident[EI_DATA] == GAME_ELF_DATA &&
+           hdr.e_ident[EI_VERSION] == EV_CURRENT && hdr.e_version == EV_CURRENT &&
+           hdr.e_ehsize == sizeof(hdr) && hdr.e_type == ET_DYN &&
+           GAME_ELF_MACHINE != EM_NONE && hdr.e_machine == GAME_ELF_MACHINE;
+#else
+    return false;
+#endif
 }
 
 unsigned Sys_Milliseconds(void)
@@ -110,13 +185,31 @@ int Sys_GetLogicalProcessorCount(void)
     return n > 0 ? (int)n : 0;
 }
 
-#if USE_CLIENT
-#include "../client/voicechat_lk.h"
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+static char **restart_argv;
+static bool restart_for_update;
+
+void Sys_SetUpdateRestart(bool restart)
+{
+    restart_for_update = restart;
+}
+
+static void Sys_SaveRestartArgs(int argc, char **argv)
+{
+    restart_argv = calloc((size_t)argc + 1, sizeof(*restart_argv));
+    if (!restart_argv)
+        Sys_Error("Could not save restart arguments: out of memory");
+    for (int i = 0; i < argc; i++) {
+        restart_argv[i] = strdup(argv[i]);
+        if (!restart_argv[i])
+            Sys_Error("Could not save restart arguments: out of memory");
+    }
+}
 #endif
 
 static q_noreturn void Sys_Exit(int status)
 {
-#if USE_CLIENT
+#if defined(__linux__) && USE_CLIENT && USE_VOICECHAT
     if (vc_lk_exit_handlers_unsafe()) {
         fflush(NULL);
         _exit(status);
@@ -138,6 +231,14 @@ void Sys_Quit(void)
 #if USE_SDL
     SDL_Quit();
 #endif
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    if (restart_for_update) {
+        fflush(NULL);
+        execv("/proc/self/exe", restart_argv);
+        fprintf(stderr, "Cannot restart Q2PRO-X: %s\n", strerror(errno));
+        Sys_Exit(EXIT_FAILURE);
+    }
+#endif
     Sys_Exit(EXIT_SUCCESS);
 }
 
@@ -150,9 +251,34 @@ void Sys_OpenURL(const char *url)
         return;
     pid_t pid = fork();
     if (pid == 0) {
+#ifdef __linux__
+        // Let init or a subreaper collect xdg-open independently of the client.
+        pid_t detached = fork();
+        if (detached < 0)
+            _exit(1);
+        if (detached > 0)
+            _exit(0);
+#endif
         execlp("xdg-open", "xdg-open", url, (char *)NULL);
         _exit(127);
     }
+#ifdef __linux__
+    if (pid < 0) {
+        Com_WPrintf("Cannot open URL: fork failed: %s.\n", strerror(errno));
+        return;
+    }
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0)
+        Com_WPrintf("Cannot open URL: waiting for the xdg-open launcher failed: %s.\n", strerror(errno));
+    else if (WIFEXITED(status) && WEXITSTATUS(status))
+        Com_WPrintf("Cannot open URL: the xdg-open launcher could not fork.\n");
+    else if (WIFSIGNALED(status))
+        Com_WPrintf("Cannot open URL: the xdg-open launcher was killed by signal %d.\n", WTERMSIG(status));
+#endif
 }
 
 #define SYS_SITE_CFG    "/etc/default/q2pro"
@@ -236,6 +362,15 @@ void Sys_Init(void)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGHUP, term_handler);
     signal(SIGUSR1, usr1_handler);
+#if defined(__linux__) && USE_CLIENT
+    struct sigaction child = { .sa_handler = SIG_DFL };
+    sigemptyset(&child.sa_mask);
+    if (sigaction(SIGCHLD, &child, NULL) < 0)
+        Sys_Error("Cannot reset SIGCHLD: %s", strerror(errno));
+#endif
+#ifdef __linux__
+    Sys_InitCrashHandler();
+#endif
 
     // basedir <path>
     // allows the game to run from outside the data tree
@@ -258,6 +393,9 @@ void Sys_Init(void)
 
     sys_homedir = Cvar_Get("homedir", homedir, CVAR_NOSET);
     sys_libdir = Cvar_Get("libdir", LIBDIR, CVAR_NOSET);
+#ifdef __linux__
+    sys_exitonerror = Cvar_Get("sys_exitonerror", "0", 0);
+#endif
 
     tty_init_input();
 }
@@ -293,6 +431,13 @@ void Sys_Error(const char *error, ...)
             "%s********************\n"
             "%sFATAL: %s\n"
             "%s********************\n", pre, pre, text, pre);
+
+#if USE_SDL && defined(__linux__)
+    if (Sys_IsMainThread() && !isatty(STDERR_FILENO) &&
+        (!sys_exitonerror || !sys_exitonerror->integer))
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, PRODUCT " Fatal Error", text, NULL);
+#endif
+
     Sys_Exit(EXIT_FAILURE);
 }
 
@@ -492,6 +637,32 @@ void Sys_ListFiles_r(listfiles_t *list, const char *path, int depth)
     closedir(dir);
 }
 
+#ifdef __linux__
+static void Sys_UseExecutableDirectory(void)
+{
+    char path[PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", path, sizeof(path));
+
+    if (len < 0) {
+        fprintf(stderr, "Warning: readlink /proc/self/exe: %s\n", strerror(errno));
+        return;
+    }
+    if (len == (ssize_t)sizeof(path)) {
+        fprintf(stderr, "Warning: /proc/self/exe path is too long\n");
+        return;
+    }
+
+    path[len] = '\0';
+    if (path[0] != '/') {
+        fprintf(stderr, "Warning: /proc/self/exe did not resolve to an absolute path\n");
+        return;
+    }
+    strrchr(path, '/')[1] = '\0';
+    if (chdir(path) == -1)
+        fprintf(stderr, "Warning: chdir to executable directory: %s\n", strerror(errno));
+}
+#endif
+
 /*
 =================
 main
@@ -520,6 +691,14 @@ int main(int argc, char **argv)
     main_thread = pthread_self();
 #endif
 
+#ifdef __linux__
+    if (!strcmp(DATADIR, "."))
+        Sys_UseExecutableDirectory();
+#endif
+
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    Sys_SaveRestartArgs(argc, argv);
+#endif
     Qcommon_Init(argc, argv);
 
     while (!terminate) {

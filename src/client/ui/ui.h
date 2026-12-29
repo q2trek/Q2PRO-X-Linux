@@ -312,6 +312,12 @@ typedef struct menuList_s {
 } menuList_t;
 
 typedef struct {
+    menuType_t type;
+    int count;
+    int indices[];
+} menuChoiceSource_t;
+
+typedef struct {
     menuCommon_t generic;
     cvar_t *cvar;
 
@@ -321,6 +327,7 @@ typedef struct {
      * Spin_ResolveItemName(). NULL pointer or NULL slot = use English. */
     char    **itemnames_ru;
     char    **itemvalues;
+    menuChoiceSource_t *choice_source;
     int     numItems;
     int     curvalue;
 
@@ -483,6 +490,8 @@ void        UI_DrawRect8(const vrect_t *rect, int border, int c);
 void        UI_StringDimensions(vrect_t *rc, int flags, const char *string);
 
 void        UI_LoadScript(void);
+void        UI_FreeScript(void);
+bool        UI_ScriptRowHidden(const char *page, const char *key);
 menuFrameWork_t *UI_FindMenu(const char *name);
 
 void        Menu_Init(menuFrameWork_t *menu);

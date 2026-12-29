@@ -24,13 +24,33 @@ rollback when the first local-session handshake of the new generation fails.
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <pthread.h>
+#include <sys/file.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+typedef long LONG;
+static inline long InterlockedExchange(volatile long *p, long v)
+{
+    return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+}
+static inline long InterlockedCompareExchange(volatile long *p, long x, long c)
+{
+    __atomic_compare_exchange_n(p, &c, x, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return c;
+}
 #endif
 #if USE_CURL
-#include <curl/curl.h>
+#include "client/curl_protocols.h"
 #endif
 
 #define OTX_RELEASES_API    "https://api.github.com/repos/Quake-Journey/OpenTDM-X-Releases"
+#ifdef _WIN32
 #define OTX_DESCRIPTOR_TAIL "_windows-x86_64.otxpkg.json"
+#endif
 #define OTX_MAX_LIST        (4 << 20)
 #define OTX_MAX_DESCRIPTOR  (1 << 20)
 #define OTX_MAX_ARCHIVE     ((int64_t)1 << 31)
@@ -54,12 +74,6 @@ static cvar_t *cl_otx_update_source;        // session-only test override of the
 static cvar_t *cl_otx_update_test_slow_ms;  // session-only: slows unpacking/checking for cancel tests
 
 static struct {
-    intptr_t writer;
-    int writer_depth;
-    oj_node_t *check_saved;
-    char check_source[512];
-    int check_seq, slow_ms;
-    bool previews;
     ustate_t state;
     char message[256];
     oj_node_t *saved;              // updater.json
@@ -74,8 +88,29 @@ static struct {
     bool auto_download_requested;
     // worker
 #ifdef _WIN32
+    intptr_t writer;
+    int writer_depth;
+    oj_node_t *check_saved;
+    char check_source[512];
+    int check_seq, slow_ms;
+    bool previews;
     HANDLE thread;
     CRITICAL_SECTION lock;
+#else
+    pthread_t thread;
+    // Frozen until join; only the worker writes the result fields.
+    struct {
+        char *source, *proxy, *agent;
+        oj_node_t *saved;
+        int release_seq, slow_ms;
+        bool previews, loopback;
+    } input;
+    int staging_fd, stage_fd;
+    bool saved_bad;
+    job_t pending_job;
+    char pending_generation[96];
+    bool pending_handshake_ok;
+    char result_rejections[8192];
 #endif
     job_t job;
     volatile LONG cancel;
@@ -90,6 +125,10 @@ static struct {
     char staged_tx[96];
 } up;
 
+#ifndef _WIN32
+static pthread_mutex_t up_result_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 static const char *otx_ustr(bool ru, const char *en, const char *rus)
 {
     return ru ? rus : en;
@@ -97,6 +136,176 @@ static const char *otx_ustr(bool ru, const char *en, const char *rus)
 
 // ---------------------------------------------------------------- persistent state
 
+#ifndef _WIN32
+static bool up_loopback_source(const char *source)
+{
+    const char prefix[] = "http://127.0.0.1:";
+    size_t len = sizeof(prefix) - 1;
+    return !strncmp(source, prefix, len) && Q_isdigit(source[len]) &&
+           source[len + strspn(source + len, "0123456789")] == '\0';
+}
+
+static int up_slow_ms(void)
+{
+    return up_loopback_source(cl_otx_update_source->string) ?
+           Q_clip(cl_otx_update_test_slow_ms->integer, 0, 1000) : 0;
+}
+
+void OTX_UpdateTestPause(void)
+{
+    int ms = up_slow_ms();
+    if (ms)
+        Sys_Sleep(ms);
+}
+
+static bool up_write_atomic(const char *path, const oj_writer_t *w, int slow_ms)
+{
+    char tmp[MAX_OSPATH];
+    if (w->bad || Q_snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= sizeof(tmp)) {
+        errno = w->bad ? ENOMEM : ENAMETOOLONG;
+        return false;
+    }
+    // The root lock also protects the temporary names after a killed writer.
+    if (unlink(tmp) && errno != ENOENT)
+        return false;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return false;
+    int err = 0;
+    for (size_t written = 0; written < w->len;) {
+        ssize_t n = write(fd, w->buf + written, w->len - written);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            err = n < 0 ? errno : EIO;
+            break;
+        }
+        written += n;
+    }
+    if (close(fd) && !err)
+        err = errno;
+    if (!err && slow_ms)
+        Sys_Sleep(slow_ms);
+    if (!err && rename(tmp, path))
+        err = errno;
+    if (!err)
+        return true;
+    unlink(tmp);
+    errno = err;
+    return false;
+}
+
+static void up_report(const char *what, const char *why)
+{
+    up.state = U_ERROR;
+    Q_snprintf(up.message, sizeof(up.message), "%s: %s", what, why);
+    Com_Printf("OpenTDM-X: %s.\n", up.message);
+}
+
+static oj_node_t *up_load_saved(void)
+{
+    char path[MAX_OSPATH], err[64];
+    struct stat st;
+    if (!OTX_RootPath(path, sizeof(path), "updater.json")) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+    if (lstat(path, &st))
+        return NULL;
+    if (!S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    oj_node_t *doc = OJ_LoadFile(path, 4 << 20, err, sizeof(err));
+    const oj_node_t *failed = OJ_Get(doc, "failed_packages");
+    if (!doc || doc->type != OJ_OBJECT || (failed && failed->type != OJ_ARRAY)) {
+        OJ_Free(doc);
+        errno = EINVAL;
+        return NULL;
+    }
+    return doc;
+}
+
+int OTX_LockRoot(void)
+{
+    char path[MAX_OSPATH];
+    if (!OTX_StateWritable()) {
+        errno = EROFS;
+        return -1;
+    }
+    if (!OTX_RootPath(path, sizeof(path), ".updater.lock")) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int err = FS_CreatePath(path);
+    if (err < 0) {
+        errno = -err;
+        return -1;
+    }
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return -1;
+    int rc;
+    do {
+        rc = flock(fd, LOCK_EX | LOCK_NB);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        err = errno;
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
+}
+
+static int up_root_lock(void)
+{
+    int fd = OTX_LockRoot();
+    if (fd < 0)
+        return -1;
+    oj_node_t *saved = up_load_saved();
+    if (!saved && errno != ENOENT) {
+        int err = errno;
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    OJ_Free(up.saved);
+    up.saved = saved;
+    up.saved_bad = false;
+    return fd;
+}
+
+typedef struct {
+    unsigned start;
+    bool announced;
+} up_startup_wait_t;
+
+static bool up_startup_wait(up_startup_wait_t *wait, const char *lock)
+{
+    unsigned elapsed = Sys_Milliseconds() - wait->start;
+    if (elapsed < 30000) {
+        if (!wait->announced) {
+            Com_Printf("OpenTDM-X: waiting up to 30 seconds for %s before startup activation.\n", lock);
+            wait->announced = true;
+        }
+        Sys_Sleep(min(50u, 30000 - elapsed));
+        if (Sys_Milliseconds() - wait->start < 30000)
+            return true;
+    }
+    errno = ETIMEDOUT;
+    return false;
+}
+
+static int up_root_lock_startup(up_startup_wait_t *wait)
+{
+    for (;;) {
+        int fd = up_root_lock();
+        if (fd >= 0 || errno != EWOULDBLOCK || !up_startup_wait(wait, "the bot directory lock"))
+            return fd;
+    }
+}
+#else
 static bool up_acquire(void)
 {
     if (!up.writer_depth) {
@@ -122,6 +331,7 @@ static void up_release(void)
     if (!--up.writer_depth)
         OTX_Unlock(up.writer);
 }
+#endif
 
 static bool up_blocked(const oj_node_t *saved, const char *id)
 {
@@ -132,13 +342,28 @@ static bool up_blocked(const oj_node_t *saved, const char *id)
     return false;
 }
 
+#ifdef _WIN32
 static bool up_save(void)
+#else
+static bool up_save(int slow_ms)
+#endif
 {
+#ifdef _WIN32
     char path[MAX_OSPATH], why[128];
+#else
+    char path[MAX_OSPATH];
+#endif
     oj_writer_t w = { 0 };
     const oj_node_t *s = up.saved;
+#ifdef _WIN32
     if (!up.writer_depth || !OTX_StateWritable() || !OTX_RootPath(path, sizeof(path), "updater.json"))
         return false;
+#else
+    if (up.saved_bad || !OTX_RootPath(path, sizeof(path), "updater.json")) {
+        up_report("cannot write updater.json", up.saved_bad ? "out of memory" : "path too long");
+        return false;
+    }
+#endif
     OJW_Open(&w, '{');
     OJW_KeyStr(&w, "format", "q2prox-otx-updater");
     OJW_KeyInt(&w, "format_version", 1);
@@ -160,14 +385,22 @@ static bool up_save(void)
             OJW_Raw(&w, "null");
     }
     OJW_Close(&w, '}');
+#ifdef _WIN32
     bool ok = !w.bad && OTX_WriteAtomic(path, w.buf, w.len, why, sizeof(why));
     if (!ok)
         Com_WPrintf("OpenTDM-X: cannot save updater.json\n");
     OJW_Free(&w);
     return ok;
+#else
+    bool ok = up_write_atomic(path, &w, slow_ms);
+    int err = errno;
+    OJW_Free(&w);
+    if (!ok)
+        up_report("cannot write updater.json", strerror(err));
+    return ok;
+#endif
 }
 
-// Sets a scalar member of updater.json (strings and numbers only).
 static oj_node_t *up_member(const char *key)
 {
     oj_node_t *n;
@@ -195,15 +428,25 @@ static oj_node_t *up_member(const char *key)
     return n;
 }
 
+// Sets a scalar member of updater.json (strings and numbers only).
 static void up_set(const char *key, const char *value, bool number)
 {
     oj_node_t *n = up_member(key);
-    if (!n)
+    if (!n) {
+#ifndef _WIN32
+        up.saved_bad = true;
+#endif
         return;
+    }
     free(n->str);
     n->type = value ? (number ? OJ_NUMBER : OJ_STRING) : OJ_NULL;
     n->str = value ? strdup(value) : NULL;
+#ifdef _WIN32
     up_save();
+#else
+    if (value && !n->str)
+        up.saved_bad = true;
+#endif
 }
 
 static const char *up_get(const char *key, const char *def)
@@ -347,10 +590,143 @@ static bool up_count_files(const char *dir, const char *rel, const oj_node_t *fi
     FindClose(h);
     return true;
 }
+#else
+static void up_close_preserving_errno(int fd)
+{
+    int err = errno;
+    close(fd);
+    errno = err;
+}
+
+int OTX_OpenRootDir(const char *name, mode_t mode)
+{
+    // The bot root itself may be a symlink to a user-chosen location.
+    int root = open(otx.root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (root < 0)
+        return -1;
+    int fd = OTX_OpenDir(root, name, mode);
+    up_close_preserving_errno(root);
+    return fd;
+}
+
+static int up_open_runtime_dir(const char *name, bool create)
+{
+    int runtime = OTX_OpenRootDir("runtime", create ? 0775 : 0);
+    if (runtime < 0)
+        return -1;
+    int fd = OTX_OpenDir(runtime, name, create ? 0775 : 0);
+    up_close_preserving_errno(runtime);
+    return fd;
+}
+
+// Takes ownership of fd on success and on failure.
+static DIR *up_dir_stream(int fd)
+{
+    if (fd < 0)
+        return NULL;
+    DIR *dir = fdopendir(fd);
+    if (!dir)
+        up_close_preserving_errno(fd);
+    return dir;
+}
+
+static int up_rename_noreplace(int from, const char *name, int to, const char *dest)
+{
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+    if (!renameat2(from, name, to, dest, RENAME_NOREPLACE))
+        return 0;
+    if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP)
+        return -1;
+#endif
+    // shortcut: the fallback protects against cooperative writers under the root lock.
+    struct stat st;
+    if (!fstatat(to, dest, &st, AT_SYMLINK_NOFOLLOW)) {
+        errno = EEXIST;
+        return -1;
+    }
+    return errno == ENOENT ? renameat(from, name, to, dest) : -1;
+}
+
+static bool up_same_dir(int parent, const char *name, int fd)
+{
+    struct stat opened, named;
+    if (fstat(fd, &opened) || fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW))
+        return false;
+    if (opened.st_dev == named.st_dev && opened.st_ino == named.st_ino)
+        return true;
+    errno = ESTALE;
+    return false;
+}
+
+bool OTX_RemoveTreeAt(int parent, const char *name, int fd)
+{
+    DIR *dir = up_dir_stream(fd);
+    if (!dir)
+        return false;
+    int err;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) {
+            err = errno;
+            break;
+        }
+        const char *child = entry->d_name;
+        if (!strcmp(child, ".") || !strcmp(child, ".."))
+            continue;
+        int sub = OTX_OpenDir(fd, child, 0);
+        if (sub >= 0) {
+            if (OTX_RemoveTreeAt(fd, child, sub))
+                continue;
+        } else if (errno == ENOTDIR || errno == ELOOP) {
+            if (!unlinkat(fd, child, 0))
+                continue;
+        }
+        if (errno != ENOENT) {
+            err = errno;
+            break;
+        }
+    }
+    if (!err && (!up_same_dir(parent, name, fd) || unlinkat(parent, name, AT_REMOVEDIR)))
+        err = errno;
+    closedir(dir);
+    if (err) {
+        errno = err;
+        return false;
+    }
+    return true;
+}
 #endif
 
 #if USE_CURL
 static void up_test_tick(void *unused);
+#endif
+
+#ifndef _WIN32
+static _Thread_local struct {
+    const oj_node_t *files;
+    const volatile long *cancel;
+    size_t root_len;
+    int extra;
+} up_walk;
+
+static int up_count_entry(const char *path, const struct stat *st, int type, struct FTW *where)
+{
+    if (up_walk.cancel && __atomic_load_n(up_walk.cancel, __ATOMIC_RELAXED))
+        return 1;
+    if (type == FTW_D)
+        return 0;
+    if (type == FTW_F && S_ISREG(st->st_mode)) {
+        const char *rel = path + up_walk.root_len + 1;
+        if (!strcmp(rel, "manifest.json"))
+            return 0;
+        for (int i = 0; i < OJ_Len(up_walk.files); i++)
+            if (!strcmp(rel, OJ_GetStr(OJ_At(up_walk.files, i), "path", "")))
+                return 0;
+    }
+    up_walk.extra++;
+    return 0;
+}
 #endif
 
 // Every listed file present with its size and SHA-256, nothing else present.
@@ -363,6 +739,21 @@ static bool up_verify_tree(const char *dir, const oj_node_t *manifest, const vol
         Q_snprintf(why, size, "manifest lists no files");
         return false;
     }
+#ifndef _WIN32
+    up_walk.files = files;
+    up_walk.root_len = strlen(dir);
+    up_walk.cancel = cancel;
+    up_walk.extra = 0;
+    if (nftw(dir, up_count_entry, 16, FTW_PHYS) != 0) {
+        Q_snprintf(why, size, "cannot enumerate the package or verification was cancelled");
+        return false;
+    }
+    extra = up_walk.extra;
+    if (extra) {
+        Q_snprintf(why, size, "%d unexpected file(s) in the package", extra);
+        return false;
+    }
+#endif
     for (int k = 0; k < OJ_Len(files); k++) {
         const oj_node_t *f = OJ_At(files, k);
         const char *rel = OJ_GetStr(f, "path", "");
@@ -372,7 +763,16 @@ static bool up_verify_tree(const char *dir, const oj_node_t *manifest, const vol
             Q_snprintf(why, size, "manifest path %s is not allowed", rel);
             return false;
         }
+#ifdef _WIN32
         Q_snprintf(path, sizeof(path), "%s/%s", dir, rel);
+#else
+        struct stat st;
+        if (Q_snprintf(path, sizeof(path), "%s/%s", dir, rel) >= sizeof(path) ||
+            lstat(path, &st) || !S_ISREG(st.st_mode)) {
+            Q_snprintf(why, size, "%s is not a regular package file", rel);
+            return false;
+        }
+#endif
         bool cancelled = false;
         bool hashed = OTX_Sha256FileCancel(path, hex, &got, cancel, &cancelled);
         if (cancelled) {
@@ -413,6 +813,7 @@ static bool up_range(const oj_node_t *host, const char *key, int mine)
 }
 
 static bool up_package_ok(const oj_node_t *d, bool descriptor, char *why, size_t size);
+static bool up_id_ok(const char *id);
 
 static bool up_descriptor_ok(const oj_node_t *d, char *why, size_t size)
 {
@@ -425,8 +826,13 @@ static bool up_package_ok(const oj_node_t *d, bool descriptor, char *why, size_t
     const oj_node_t *host = OJ_Get(d, "host"), *req = OJ_Get(d, "requires"), *arc = OJ_Get(d, "archive");
     const char *id = OJ_GetStr(d, "package_id", "");
     if (strcmp(OJ_GetStr(d, "format", ""), "q2prox-otx-package") || strcmp(OJ_GetStr(d, "product", ""), "OpenTDM-X") ||
+#ifdef _WIN32
         strcmp(OJ_GetStr(d, "os", ""), "windows") || strcmp(OJ_GetStr(d, "arch", ""), "x86_64")) {
         Q_snprintf(why, size, "not a Windows x86_64 OpenTDM-X package");
+#else
+        strcmp(OJ_GetStr(d, "os", ""), OTX_PACKAGE_OS) || strcmp(OJ_GetStr(d, "arch", ""), OTX_PACKAGE_ARCH)) {
+        Q_snprintf(why, size, "wrong package format or platform (expected %s %s)", OTX_PACKAGE_OS, OTX_PACKAGE_ARCH);
+#endif
         return false;
     }
     if (!up_range(host, "ui", OTX_HOST_UI) || !up_range(host, "catalog", OTX_HOST_CATALOG) ||
@@ -439,15 +845,14 @@ static bool up_package_ok(const oj_node_t *d, bool descriptor, char *why, size_t
             Q_snprintf(why, size, "requires unknown feature %s", OJ_Str(OJ_At(req, k), ""));
             return false;
         }
-    if (!*id || !strcmp(id, ".") || !strcmp(id, "..") || strlen(id) > 64 || OJ_GetInt(d, "release_seq", 0) <= 0 || (descriptor && !arc)) {
+    if (!*id || strlen(id) > 64 || OJ_GetInt(d, "release_seq", 0) <= 0 || (descriptor && !arc)) {
         Q_snprintf(why, size, "incomplete descriptor");
         return false;
     }
-    for (const char *c = id; *c; c++)
-        if (!Q_isalnum(*c) && *c != '.' && *c != '_' && *c != '-') {
-            Q_snprintf(why, size, "invalid package id");
-            return false;
-        }
+    if (!up_id_ok(id)) {
+        Q_snprintf(why, size, "invalid package id");
+        return false;
+    }
     return true;
 }
 
@@ -525,7 +930,11 @@ static int up_progress(void *ctx, curl_off_t dltotal, curl_off_t dlnow, curl_off
 
 static bool up_test_source(void)
 {
+#ifdef _WIN32
     return !strncmp(up.check_source, "http://127.0.0.1:", 17);
+#else
+    return up.input.loopback;
+#endif
 }
 
 // Test fixtures only (loopback source): a pause per archive chunk or checked
@@ -536,37 +945,25 @@ static void up_test_tick(void *unused)
 #ifdef _WIN32
     if (up.slow_ms > 0 && up_test_source())
         Sleep((DWORD)Q_clip(up.slow_ms, 1, 1000));
+#else
+    if (up.input.slow_ms && !InterlockedCompareExchange(&up.cancel, 0, 0))
+        Sys_Sleep(up.input.slow_ms);
 #endif
-}
-
-#ifndef CURL_IGNORE_DEPRECATION
-#define CURL_IGNORE_DEPRECATION(statements) statements
-#endif
-
-static inline CURLcode CL_CurlSetHttpProtocols(CURL *curl, bool allow_http)
-{
-#if CURL_AT_LEAST_VERSION(7, 85, 0)
-    const char *protocols = allow_http ? "http,https" : "https";
-    CURLcode rc = curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, protocols);
-    if (rc == CURLE_OK)
-        rc = curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, protocols);
-    if (rc != CURLE_UNKNOWN_OPTION)
-        return rc;
-#endif
-
-    const long mask = CURLPROTO_HTTPS | (allow_http ? CURLPROTO_HTTP : 0L);
-    CURL_IGNORE_DEPRECATION(
-        CURLcode result = curl_easy_setopt(curl, CURLOPT_PROTOCOLS, mask);
-        if (result == CURLE_OK)
-            result = curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, mask);
-    )
-    return result;
 }
 
 // GET with the host's policy: HTTPS (loopback HTTP only for the session-only
 // test source), at most 5 redirects, timeouts, no credentials.
 static long up_http_get(const char *url, bool api, const char *etag, up_sink_t *sink, char *why, size_t size)
 {
+#ifndef _WIN32
+    if (up_test_source()) {
+        size_t len = strlen(up.input.source);
+        if (strncmp(url, up.input.source, len) || url[len] != '/') {
+            Q_snprintf(why, size, "test asset is outside the loopback source");
+            return 0;
+        }
+    }
+#endif
     CURL *c = curl_easy_init();
     struct curl_slist *h = NULL;
     long status = 0;
@@ -583,27 +980,47 @@ static long up_http_get(const char *url, bool api, const char *etag, up_sink_t *
         return 0;
     }
     curl_easy_setopt(c, CURLOPT_URL, url);
+#ifdef _WIN32
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+#else
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, up_test_source() ? 0L : 1L);
+#endif
     curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 256L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, sink->file ? 0L : 30L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+#ifdef _WIN32
     curl_easy_setopt(c, CURLOPT_USERAGENT, va("Q2PRO-X/%s (OpenTDM-X updater)", com_version->string));
+#else
+    curl_easy_setopt(c, CURLOPT_USERAGENT, up.input.agent);
+#endif
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, up_write);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, sink);
     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, up_header);
     curl_easy_setopt(c, CURLOPT_HEADERDATA, sink);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, up_progress);
+#ifdef _WIN32
     const char *proxy = Cvar_VariableString("cl_http_proxy");
     curl_easy_setopt(c, CURLOPT_PROXY, *proxy ? proxy : NULL);
+#else
+    curl_easy_setopt(c, CURLOPT_PROXY, up_test_source() ? "" : *up.input.proxy ? up.input.proxy : NULL);
+#endif
     if (api) {
         h = curl_slist_append(h, "Accept: application/vnd.github+json");
         h = curl_slist_append(h, "X-GitHub-Api-Version: 2022-11-28");
+#ifdef _WIN32
         if (etag && *etag)
             h = curl_slist_append(h, va("If-None-Match: %s", etag));
+#else
+        if (etag && *etag) {
+            char conditional[192];
+            Q_snprintf(conditional, sizeof(conditional), "If-None-Match: %s", etag);
+            h = curl_slist_append(h, conditional);
+        }
+#endif
     } else {
         h = curl_slist_append(h, "Accept: application/octet-stream");
     }
@@ -636,32 +1053,52 @@ static void up_job_check(void)
 {
 #if USE_CURL
     char why[256], url[512], err[128];
+#ifdef _WIN32
     const char *base = (up_test_source() || !strncmp(up.check_source, "https://", 8)) ?
                        up.check_source : OTX_RELEASES_API;
+#else
+    const char *base = up_test_source() || !strncmp(up.input.source, "https://", 8) ?
+                       up.input.source : OTX_RELEASES_API;
+#endif
     up_sink_t sink = { .max = OTX_MAX_LIST };
     long status;
     oj_node_t *list = NULL;
+#ifdef _WIN32
     bool previews = up.previews;
-    int best_seq = 0;
     const char *etag = OJ_GetStr(up.check_saved, "etag", "");
+    const oj_node_t *saved = up.check_saved;
+    int installed_seq = up.check_seq;
+#else
+    bool previews = up.input.previews;
+    const char *etag = NULL;
+    const oj_node_t *saved = up.input.saved;
+    int installed_seq = up.input.release_seq;
+#endif
+    int best_seq = 0;
 
     if (Q_snprintf(url, sizeof(url), "%s/releases?per_page=30", base) >= sizeof(url)) {
         up_result(U_CHECK_FAILED, "release list URL too long");
         return;
     }
     status = up_http_get(url, true, etag, &sink, why, sizeof(why));
+#ifdef _WIN32
     if (status == 304) {
         // unchanged: use the last good list
         char path[MAX_OSPATH];
         if (OTX_RootPath(path, sizeof(path), "cache/releases.json"))
             list = OJ_LoadFile(path, OTX_MAX_LIST, err, sizeof(err));
     } else if (status == 200 && sink.buf) {
+#else
+    if (status == 200 && sink.buf) {
+#endif
         list = OJ_Parse(sink.buf, sink.len, err, sizeof(err));
+#ifdef _WIN32
         if (list && list->type == OJ_ARRAY) {
             up.result_list = sink.buf;
             sink.buf = NULL;
             up.result_etag = strdup(sink.etag);
         }
+#endif
     } else if (status == 403 || status == 429) {
         up.result_retry_after = sink.retry_after > 0 ? (int)sink.retry_after :
                                 sink.reset_at > time(NULL) ? (int)(sink.reset_at - time(NULL)) : 3600;
@@ -670,7 +1107,13 @@ static void up_job_check(void)
         return;
     } else if (status > 0 || status == 0) {
         free(sink.buf);
+#ifdef _WIN32
         up_result(U_CHECK_FAILED, status > 0 ? va("GitHub answered %ld", status) : why);
+#else
+        if (status > 0)
+            Q_snprintf(why, sizeof(why), "release source answered HTTP %ld", status);
+        up_result(U_CHECK_FAILED, why);
+#endif
         return;
     }
     free(sink.buf);
@@ -684,6 +1127,10 @@ static void up_job_check(void)
         return;
     }
     for (int r = 0; r < OJ_Len(list); r++) {
+#ifndef _WIN32
+        if (InterlockedCompareExchange(&up.cancel, 0, 0))
+            break;
+#endif
         const oj_node_t *rel = OJ_At(list, r), *assets = OJ_Get(rel, "assets"), *desc_asset = NULL, *arc_asset = NULL;
         oj_node_t *desc;
         int descriptors = 0;
@@ -706,8 +1153,16 @@ static void up_job_check(void)
             continue;
         }
         desc = OJ_Parse(ds.buf, ds.len, err, sizeof(err));
+#ifndef _WIN32
+        Q_strlcpy(why, desc ? "preview builds are disabled" : err, sizeof(why));
+#endif
         if (!desc || !up_descriptor_ok(desc, why, sizeof(why)) ||
             (!previews && strcmp(OJ_GetStr(desc, "channel", ""), "release"))) {
+#ifndef _WIN32
+            size_t used = strlen(up.result_rejections);
+            Q_snprintf(up.result_rejections + used, sizeof(up.result_rejections) - used,
+                       "OpenTDM-X: %.128s: %.128s.\n", OJ_GetStr(desc_asset, "name", ""), why);
+#endif
             OJ_Free(desc);
             free(ds.buf);
             continue;
@@ -723,7 +1178,7 @@ static void up_job_check(void)
             continue;   // incomplete upload or mismatched archive: not a candidate
         }
         // a package that failed its first start here is not offered again
-        bool is_blocked = up_blocked(up.check_saved, OJ_GetStr(desc, "package_id", ""));
+        bool is_blocked = up_blocked(saved, OJ_GetStr(desc, "package_id", ""));
         int seq = OJ_GetInt(desc, "release_seq", 0);
         if (!is_blocked && seq > best_seq) {
             best_seq = seq;
@@ -738,11 +1193,16 @@ static void up_job_check(void)
         free(ds.buf);
     }
     OJ_Free(list);
+#ifndef _WIN32
+    if (InterlockedCompareExchange(&up.cancel, 0, 0))
+        up_result(U_CANCELLED, "cancelled");
+    else
+#endif
     if (!best_seq)
         up_result(U_NO_RELEASE, "no compatible release published");
-    else if (best_seq > up.check_seq)
+    else if (best_seq > installed_seq)
         up_result(U_AVAILABLE, NULL);
-    else if (best_seq == up.check_seq)
+    else if (best_seq == installed_seq)
         up_result(U_UP_TO_DATE, NULL);
     else
         up_result(U_NEWER_LOCAL, NULL);
@@ -754,6 +1214,7 @@ static void up_job_check(void)
 static void up_job_download(void)
 {
 #if USE_CURL
+#ifdef _WIN32
     char why[256], err[128], dl[MAX_OSPATH], part[MAX_OSPATH], staging[MAX_OSPATH], hex[65], dir[MAX_OSPATH];
     oj_node_t *desc = OJ_Parse(up.result_descriptor, strlen(up.result_descriptor), err, sizeof(err));
     const oj_node_t *arc = OJ_Get(desc, "archive");
@@ -776,14 +1237,12 @@ static void up_job_download(void)
         up_result(U_ERROR, "cannot create the download directory");
         return;
     }
-#ifdef _WIN32
     ULARGE_INTEGER free_bytes;
     if (GetDiskFreeSpaceExA(otx.root, &free_bytes, NULL, NULL) && (int64_t)free_bytes.QuadPart < size * 4) {
         OJ_Free(desc);
         up_result(U_ERROR, "not enough free disk space");
         return;
     }
-#endif
     // an archive already downloaded and intact is not fetched again
     if (!(OTX_Sha256FileCancel(dl, hex, &got, &up.cancel, NULL) && got == size &&
           !Q_stricmp(hex, OJ_GetStr(arc, "sha256", "")))) {
@@ -878,6 +1337,110 @@ static void up_job_download(void)
     OJ_Free(desc);
     up_result(U_STAGED, NULL);
 #else
+    char why[256], part[40], staging[40], path[64], hex[65], *end;
+    oj_node_t *desc = OJ_Parse(up.result_descriptor, strlen(up.result_descriptor), why, sizeof(why));
+    const oj_node_t *arc = OJ_Get(desc, "archive");
+    const char *id = OJ_GetStr(desc, "package_id", "");
+    int64_t size = strtoll(OJ_GetStr(arc, "size", ""), &end, 10);
+    oj_node_t *manifest = NULL;
+    FILE *f = NULL;
+    int package = -1;
+    struct statvfs space;
+
+    if (!desc || *end || size <= 0 || size > OTX_MAX_ARCHIVE) {
+        Q_strlcpy(why, "invalid archive size in descriptor", sizeof(why));
+        goto failed;
+    }
+    if (!statvfs(otx.root, &space) && space.f_frsize && space.f_bavail < (uint64_t)size * 4 / space.f_frsize) {
+        Q_strlcpy(why, "not enough free disk space", sizeof(why));
+        goto failed;
+    }
+    int fd = openat(up.stage_fd, "archive.zip.part", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0666);
+    if (fd >= 0)
+        f = fdopen(fd, "wb");
+    if (!f) {
+        Q_snprintf(why, sizeof(why), "cannot write the download: %s", strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        goto failed;
+    }
+    otx_sha256_t sha;
+    OTX_Sha256Init(&sha);
+    up_sink_t sink = { .max = size, .file = f, .sha = &sha };
+    up.total = size;
+    long status = up_http_get(up.archive_url, false, NULL, &sink, why, sizeof(why));
+    if (fflush(f)) {
+        Q_snprintf(why, sizeof(why), "cannot finish the download: %s", strerror(errno));
+        goto failed;
+    }
+    if (status > 0 && status != 200)
+        Q_snprintf(why, sizeof(why), "download failed (HTTP %ld)", status);
+    else if (sink.written != size && (status == 200 || sink.written))
+        Q_snprintf(why, sizeof(why), "archive size differs from descriptor (%lld instead of %lld)",
+                   (long long)sink.written, (long long)size);
+    if (status != 200 || sink.written != size)
+        goto failed;
+    unsigned char digest[32];
+    OTX_Sha256Final(&sha, digest);
+    OTX_Sha256Hex(digest, hex);
+    if (Q_stricmp(hex, OJ_GetStr(arc, "sha256", ""))) {
+        Q_strlcpy(why, "the archive does not match its published SHA-256", sizeof(why));
+        goto failed;
+    }
+    if (mkdirat(up.stage_fd, "package", 0775) || (package = OTX_OpenDir(up.stage_fd, "package", 0)) < 0) {
+        Q_snprintf(why, sizeof(why), "cannot create the staging directory: %s", strerror(errno));
+        goto failed;
+    }
+    otx_zip_limits_t limits = { .max_entry_size = (int64_t)512 << 20, .max_total_size = (int64_t)2 << 30,
+                                .max_entries = 8192, .cancel = &up.cancel, .tick = up_test_tick };
+    up.progress = -2;
+    // Keep the file and directory pinned for the path-based archive and manifest readers.
+    Q_snprintf(part, sizeof(part), "/proc/self/fd/%d", fd);
+    Q_snprintf(staging, sizeof(staging), "/proc/self/fd/%d/.", package);
+    if (!OTX_ZipExtract(part, staging, &limits, NULL, NULL, why, sizeof(why)))
+        goto failed;
+    Q_snprintf(path, sizeof(path), "%s/manifest.json", staging);
+    manifest = OJ_LoadFile(path, 8 << 20, why, sizeof(why));
+    up.progress = -1;
+    if (!manifest || !up_package_ok(manifest, false, why, sizeof(why)))
+        goto failed;
+    if (strcmp(OJ_GetStr(manifest, "package_id", ""), id) ||
+        OJ_GetInt(manifest, "release_seq", 0) != OJ_GetInt(desc, "release_seq", -1) ||
+        strcmp(OJ_GetStr(manifest, "version", ""), OJ_GetStr(desc, "version", ""))) {
+        Q_strlcpy(why, "the manifest does not match the release descriptor", sizeof(why));
+        goto failed;
+    }
+    if (!up_verify_tree(staging, manifest, &up.cancel, why, sizeof(why)))
+        goto failed;
+    if (!up_same_dir(up.stage_fd, "package", package)) {
+        Q_snprintf(why, sizeof(why), "staging package changed: %s", strerror(errno));
+        goto failed;
+    }
+    int close_error = fclose(f);
+    f = NULL;
+    if (close_error) {
+        Q_snprintf(why, sizeof(why), "cannot finish the download: %s", strerror(errno));
+        goto failed;
+    }
+    close(package);
+    OJ_Free(manifest);
+    OJ_Free(desc);
+    up_result(U_STAGED, NULL);
+    return;
+
+failed:
+    if (package >= 0)
+        close(package);
+    if (f)
+        fclose(f);
+    OJ_Free(manifest);
+    OJ_Free(desc);
+    if (InterlockedCompareExchange(&up.cancel, 0, 0))
+        up_result(U_CANCELLED, "cancelled");
+    else
+        up_result(U_ERROR, why);
+#endif
+#else
     up_result(U_ERROR, "this build has no HTTP support");
 #endif
 }
@@ -893,14 +1456,101 @@ static DWORD WINAPI up_worker(LPVOID unused)
     InterlockedExchange(&up.done, 1);
     return 0;
 }
+#else
+static void *up_worker(void *unused)
+{
+    if (up.job == JOB_CHECK)
+        up_job_check();
+    else
+        up_job_download();
+    pthread_mutex_lock(&up_result_lock);
+    up.done = 1;
+    pthread_mutex_unlock(&up_result_lock);
+    return NULL;
+}
+
+static bool up_worker_done(void)
+{
+    pthread_mutex_lock(&up_result_lock);
+    bool done = up.done;
+    pthread_mutex_unlock(&up_result_lock);
+    return done;
+}
+
+static void up_free_input(void)
+{
+    OJ_Free(up.input.saved);
+    free(up.input.source);
+    free(up.input.proxy);
+    free(up.input.agent);
+    memset(&up.input, 0, sizeof(up.input));
+}
+
+// Each worker has its own directory, leased until its result is published.
+static bool up_create_stage(void)
+{
+    uint32_t seed;
+    if (getentropy(&seed, sizeof(seed)))
+        return false;
+    int staging = OTX_OpenRootDir("staging", 0775);
+    if (staging < 0)
+        return false;
+    for (unsigned i = 0; i < 256; i++) {
+        char tx[sizeof("txn-XXXXXX")];
+        Q_snprintf(tx, sizeof(tx), "txn-%06x", (unsigned)((seed + i) & 0xffffff));
+        if (mkdirat(staging, tx, 0700)) {
+            if (errno == EEXIST)
+                continue;
+            break;
+        }
+        int fd = OTX_OpenDir(staging, tx, 0);
+        if (fd >= 0 && !flock(fd, LOCK_EX | LOCK_NB)) {
+            up.staging_fd = staging;
+            up.stage_fd = fd;
+            Q_strlcpy(up.staged_tx, tx, sizeof(up.staged_tx));
+            return true;
+        }
+        int err = errno;
+        if (fd >= 0) {
+            if (up_same_dir(staging, tx, fd))
+                unlinkat(staging, tx, AT_REMOVEDIR);
+            close(fd);
+        }
+        errno = err;
+        break;
+    }
+    up_close_preserving_errno(staging);
+    return false;
+}
+
+static void up_release_stage(bool keep)
+{
+    if (up.stage_fd < 0)
+        return;
+    if (keep)
+        close(up.stage_fd);
+    else
+        OTX_RemoveTreeAt(up.staging_fd, up.staged_tx, up.stage_fd);
+    close(up.staging_fd);
+    up.staging_fd = up.stage_fd = -1;
+    up.staged_tx[0] = 0;
+}
+
+static int up_active_seq(void);
 #endif
 
 static bool up_busy(void)
 {
+#ifndef _WIN32
+    if (up.pending_job != JOB_NONE)
+        return true;
+#endif
     return up.job != JOB_NONE;
 }
 
+#ifdef _WIN32
 static bool up_known_generation(void);
+#endif
 
 static void up_start(job_t job)
 {
@@ -947,6 +1597,69 @@ static void up_start(job_t job)
         Q_strlcpy(up.message, "cannot start the update worker", sizeof(up.message));
     }
     UI_OTXInvalidate();
+#else
+    if (up.job != JOB_NONE)
+        return;
+    bool was_waiting = up.pending_job != JOB_NONE;
+    up.pending_job = JOB_NONE;
+    int fd = up_root_lock();
+    if (fd < 0) {
+        if (errno == EWOULDBLOCK) {
+            up.pending_job = job;
+            if (!was_waiting)
+                UI_OTXInvalidate();
+        } else {
+            up_report("cannot lock the bot directory", strerror(errno));
+            UI_OTXInvalidate();
+        }
+        return;
+    }
+    if (job == JOB_CHECK) {
+        up.input.release_seq = up_active_seq();
+        if (up.input.release_seq < 0) {
+            close(fd);
+            return;
+        }
+        up_set("last_attempt", va("%lld", (long long)time(NULL)), true);
+        if (!up_save(0)) {
+            close(fd);
+            return;
+        }
+        up.input.saved = up_load_saved();
+        free(up.result_descriptor);
+        up.result_descriptor = NULL;
+    } else if (up_blocked(up.saved, OJ_GetStr(up.candidate, "package_id", ""))) {
+        up_report("cannot download", "package has already failed");
+        close(fd);
+        return;
+    } else if (!up_create_stage()) {
+        up_report("cannot prepare the download directory", strerror(errno));
+        close(fd);
+        return;
+    }
+    close(fd);
+    up.input.source = strdup(cl_otx_update_source->string);
+    up.input.proxy = strdup(Cvar_VariableString("cl_http_proxy"));
+    up.input.agent = strdup(va("Q2PRO-X/%s (OpenTDM-X updater)", com_version->string));
+    up.input.previews = cl_otx_update_channel->integer != 0;
+    up.input.loopback = up_loopback_source(cl_otx_update_source->string);
+    up.input.slow_ms = up_slow_ms();
+    up.job = job;
+    up.done = 0;
+    InterlockedExchange(&up.cancel, 0);
+    up.progress = up.total = 0;
+    up.result_retry_after = 0;
+    up.result_rejections[0] = 0;
+    up.state = job == JOB_CHECK ? U_CHECKING : U_DOWNLOADING;
+    int rc = up.input.source && up.input.proxy && up.input.agent ?
+             pthread_create(&up.thread, NULL, up_worker, NULL) : ENOMEM;
+    if (rc) {
+        up.job = JOB_NONE;
+        up_report("cannot start the update worker", strerror(rc));
+        up_release_stage(false);
+        up_free_input();
+    }
+    UI_OTXInvalidate();
 #endif
 }
 
@@ -964,30 +1677,60 @@ static bool up_id_ok(const char *id)
 {
     if (!*id || !strcmp(id, ".") || !strcmp(id, "..") || strlen(id) > 64)
         return false;
+#ifndef _WIN32
+    if (id[0] == '.')
+        return false;
+#endif
     for (const char *c = id; *c; c++)
         if (!Q_isalnum(*c) && *c != '.' && *c != '_' && *c != '-')
             return false;
     return true;
 }
 
+#ifdef _WIN32
 static bool up_version_exists(const char *id)
 {
     char dir[MAX_OSPATH];
     if (!up_id_ok(id) || !OTX_RootPath(dir, sizeof(dir), va("runtime/versions/%s", id)))
         return false;
-#ifdef _WIN32
     DWORD a = GetFileAttributesA(dir);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-#else
-    return true;
-#endif
 }
+#else
+// 1 for an existing directory, 0 for an absent generation, -1 on error.
+static int up_version_exists(const char *id)
+{
+    struct stat st;
+    if (!*id)
+        return 0;
+    if (!up_id_ok(id)) {
+        up_report("cannot inspect the generation directory", "invalid generation or path");
+        return -1;
+    }
+    int versions = up_open_runtime_dir("versions", false);
+    int rc = versions < 0 ? -1 : fstatat(versions, id, &st, AT_SYMLINK_NOFOLLOW);
+    if (versions >= 0)
+        up_close_preserving_errno(versions);
+    if (rc < 0) {
+        if (errno == ENOENT)
+            return 0;
+        up_report("cannot inspect the generation directory", strerror(errno));
+        return -1;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        up_report("cannot inspect the generation directory", "not a directory");
+        return -1;
+    }
+    return 1;
+}
+#endif
 
 static up_current_t up_read_current(void)
 {
     char path[MAX_OSPATH], err[64];
     up_current_t c = { 0 };
     oj_node_t *cur;
+#ifdef _WIN32
     if (!OTX_RootPath(path, sizeof(path), "current.json") ||
         !OTX_ReadRecord(path, 65536, &cur, err, sizeof(err))) {
         c.unreadable = true;
@@ -1002,6 +1745,31 @@ static up_current_t up_read_current(void)
         c.unreadable = true;
         return c;
     }
+#else
+    struct stat st;
+    if (!OTX_RootPath(path, sizeof(path), "current.json")) {
+        Q_strlcpy(err, "path is too long", sizeof(err));
+    } else if (lstat(path, &st)) {
+        if (errno == ENOENT)
+            return c;
+        Q_strlcpy(err, strerror(errno), sizeof(err));
+    } else if (!S_ISREG(st.st_mode)) {
+        Q_strlcpy(err, "not a regular file", sizeof(err));
+    } else if ((cur = OJ_LoadFile(path, 65536, err, sizeof(err)))) {
+        const oj_node_t *active = OJ_Get(cur, "active"), *verified = OJ_Get(cur, "verified");
+        const oj_node_t *fallback = OJ_Get(cur, "fallback");
+        if (active && active->type == OJ_STRING && up_id_ok(active->str) &&
+            verified && verified->type == OJ_BOOL &&
+            (!fallback || (fallback->type == OJ_STRING && up_id_ok(fallback->str))))
+            goto loaded;
+        OJ_Free(cur);
+        Q_strlcpy(err, "invalid generation pointer", sizeof(err));
+    }
+    up_report("cannot read current.json", err);
+    c.unreadable = true;
+    return c;
+loaded:
+#endif
     c.present = true;
     Q_strlcpy(c.active, OJ_GetStr(cur, "active", ""), sizeof(c.active));
     c.verified = OJ_GetBool(cur, "verified", false);
@@ -1012,20 +1780,154 @@ static up_current_t up_read_current(void)
     return c;
 }
 
+#ifdef _WIN32
 static bool up_known_generation(void)
 {
     up_current_t c = up_read_current();
     return !c.unreadable && (!c.present ||
         (otx.loaded && otx.release_seq > 0 && !strcmp(otx.package_id, c.active)));
 }
+#else
+// Positive release number for a usable generation, 0 if absent, -1 on error.
+static int up_version_seq(const char *id)
+{
+    char path[MAX_OSPATH], why[128];
+    int exists = up_version_exists(id);
+    if (exists <= 0)
+        return exists;
+    if (Q_snprintf(path, sizeof(path), "%s/runtime/versions/%s/manifest.json", otx.root, id) >= sizeof(path)) {
+        up_report("cannot read the generation manifest", "path is too long");
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st)) {
+        up_report("cannot read the generation manifest", strerror(errno));
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        up_report("unusable generation manifest", "not a regular file");
+        return -1;
+    }
+    oj_node_t *manifest = OJ_LoadFile(path, 8 << 20, why, sizeof(why));
+    if (!manifest) {
+        up_report("cannot read the generation manifest", why);
+        return -1;
+    }
+    int seq = -1;
+    if (strcmp(OJ_GetStr(manifest, "package_id", ""), id))
+        Q_strlcpy(why, "manifest names a different generation", sizeof(why));
+    else if (up_package_ok(manifest, false, why, sizeof(why)))
+        seq = OJ_GetInt(manifest, "release_seq", 0);
+    OJ_Free(manifest);
+    if (seq < 0)
+        up_report("unusable generation manifest", why);
+    return seq;
+}
+
+static int up_current_seq(const up_current_t *current)
+{
+    return current->unreadable ? -1 : up_version_seq(current->active);
+}
+
+static int up_active_seq(void)
+{
+    up_current_t current = up_read_current();
+    return up_current_seq(&current);
+}
+
+// Only detachment needs the root lock. A detached tree can be swept even
+// after its manifest was removed by a process that did not finish cleaning.
+static bool up_move_to_cleanup(int parent, const char *name, const char *kind)
+{
+    struct stat st;
+    if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW))
+        return errno == ENOENT;
+    int cleanup = up_open_runtime_dir("cleanup", true);
+    if (cleanup < 0)
+        return false;
+    char dst[sizeof("version-") + 20];
+    Q_snprintf(dst, sizeof(dst), "%s-%" PRIu64, kind, (uint64_t)st.st_ino);
+    bool ok = !up_rename_noreplace(parent, name, cleanup, dst);
+    up_close_preserving_errno(cleanup);
+    return ok;
+}
+
+static void up_sweep_cleanup(void)
+{
+    DIR *d = up_dir_stream(up_open_runtime_dir("cleanup", false));
+    if (!d)
+        return;
+    if (flock(dirfd(d), LOCK_EX | LOCK_NB)) {
+        closedir(d);
+        return;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(d))) {
+        const char *name = entry->d_name;
+        bool version = !strncmp(name, "version-", 8) && up_id_ok(name + 8);
+        bool stage = !strncmp(name, "stage-", 6) && up_id_ok(name + 6);
+        if (!version && !stage)
+            continue;
+        int fd = OTX_OpenDir(dirfd(d), name, 0);
+        if (fd < 0)
+            continue;
+        int manifest = version ? openat(fd, "manifest.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1;
+        bool held = manifest < 0 ? !version || errno == ENOENT || errno == ELOOP : !flock(manifest, LOCK_EX | LOCK_NB);
+        if (held) {
+            if (!OTX_RemoveTreeAt(dirfd(d), name, fd) && errno != ENOENT)
+                up_report("cannot clean retired OpenTDM-X files", strerror(errno));
+        } else {
+            close(fd);
+        }
+        if (manifest >= 0)
+            close(manifest);
+    }
+    closedir(d);
+}
+
+static bool up_retire_generation_at(int versions, const char *id)
+{
+    int dir = OTX_OpenDir(versions, id, 0);
+    if (dir < 0)
+        return false;
+    int fd = openat(dir, "manifest.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    up_close_preserving_errno(dir);
+    if (fd < 0)
+        return false;
+    bool ok = !flock(fd, LOCK_EX | LOCK_NB) && up_move_to_cleanup(versions, id, "version");
+    up_close_preserving_errno(fd);
+    return ok;
+}
+
+static bool up_retire_generation(const char *id)
+{
+    int versions = up_open_runtime_dir("versions", false);
+    if (versions < 0)
+        return false;
+    bool ok = up_retire_generation_at(versions, id);
+    up_close_preserving_errno(versions);
+    return ok;
+}
+#endif
 
 static bool up_write_current(const char *active, const char *fallback, bool verified, char *why, size_t size)
 {
+#ifdef _WIN32
     char path[MAX_OSPATH], tmp[MAX_OSPATH];
+#else
+    char path[MAX_OSPATH];
+#endif
     oj_writer_t w = { 0 };
+#ifdef _WIN32
     FILE *f;
     bool ok = false;
     OTX_RootPath(path, sizeof(path), "current.json");
+#else
+    if (!OTX_RootPath(path, sizeof(path), "current.json")) {
+        Q_snprintf(why, size, "current.json path is too long");
+        return false;
+    }
+#endif
     OJW_Open(&w, '{');
     OJW_KeyStr(&w, "format", "q2prox-otx-current");
     OJW_KeyInt(&w, "format_version", 1);
@@ -1035,20 +1937,43 @@ static bool up_write_current(const char *active, const char *fallback, bool veri
     OJW_Key(&w, "verified");
     OJW_Bool(&w, verified);
     OJW_Close(&w, '}');
+#ifdef _WIN32
     Q_snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     if (!w.bad && (f = fopen(tmp, "wb"))) {
         ok = fwrite(w.buf, 1, w.len, f) == w.len;
         ok &= !fclose(f);
-#ifdef _WIN32
         ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
-#endif
         if (!ok)
             remove(tmp);
     }
     if (!ok)
         Q_snprintf(why, size, "cannot write current.json");
+#else
+    bool ok = up_write_atomic(path, &w, 0);
+    if (!ok)
+        Q_snprintf(why, size, "cannot write current.json: %s", strerror(errno));
+#endif
     OJW_Free(&w);
     return ok;
+}
+
+static bool up_verify_fallback(const char *dir, const char *id, char *why, size_t size)
+{
+    char path[MAX_OSPATH];
+    if (Q_snprintf(path, sizeof(path), "%s/manifest.json", dir) >= sizeof(path)) {
+        Q_strlcpy(why, "manifest path is too long", size);
+        return false;
+    }
+    oj_node_t *manifest = OJ_LoadFile(path, 8 << 20, why, size);
+    if (!manifest)
+        return false;
+    bool valid = !strcmp(id, OJ_GetStr(manifest, "package_id", ""));
+    if (!valid)
+        Q_strlcpy(why, "manifest names a different generation", size);
+    else
+        valid = up_package_ok(manifest, false, why, size) && up_verify_tree(dir, manifest, NULL, why, size);
+    OJ_Free(manifest);
+    return valid;
 }
 
 // A package that did not start or load here is never offered again.
@@ -1058,28 +1983,67 @@ static bool up_add_failed(const char *id)
     if (!list) {
         list = up_member("failed_packages");
         if (!list)
-            return false;
+            goto oom;
         list->type = OJ_ARRAY;
-        free(list->str);
-        list->str = NULL;
     }
     if (list->type != OJ_ARRAY)
         return false;
     if (!up_blocked(up.saved, id)) {
         oj_node_t **items = realloc(list->items, sizeof(*items) * (list->count + 1));
         if (!items)
-            return false;
+            goto oom;
         list->items = items;
         oj_node_t *n = calloc(1, sizeof(*n));
         if (!n || !(n->str = strdup(id))) {
             free(n);
-            return false;
+            goto oom;
         }
         n->type = OJ_STRING;
         list->items[list->count++] = n;
+#ifndef _WIN32
+        if (!up_save(0)) {
+            list->count--;
+            OJ_Free(n);
+            return false;
+        }
+#endif
     }
+#ifdef _WIN32
     return up_save();
+#else
+    return true;
+#endif
+oom:
+#ifndef _WIN32
+    up_report("cannot record a rejected package", "out of memory");
+#endif
+    return false;
 }
+
+#ifndef _WIN32
+static bool up_recover_journal(void);
+static bool up_journal(const char *path, const char *state, const char *tx, const char *to, const char *from);
+
+static bool up_restore_fallback(const char *to, const char *from, const char *new_journal)
+{
+    char dir[MAX_OSPATH], why[128];
+    if (!OTX_RootPath(dir, sizeof(dir), va("runtime/versions/%s", to))) {
+        up_report("cannot restore the working generation", "generation path is too long");
+        return false;
+    }
+    if (!up_verify_fallback(dir, to, why, sizeof(why)) || !OTX_HostValidateDir(dir, why, sizeof(why))) {
+        up_report("cannot restore the working generation", why);
+        return false;
+    }
+    if (new_journal && !up_journal(new_journal, "rollback", "", to, from))
+        return false;
+    if (!up_write_current(to, NULL, true, why, sizeof(why))) {
+        up_report("cannot restore the working generation", why);
+        return false;
+    }
+    return true;
+}
+#endif
 
 // Keeps the named generations (empty names ignored); removes the others.
 static void up_prune_versions(const char *keep1, const char *keep2)
@@ -1100,6 +2064,18 @@ static void up_prune_versions(const char *keep1, const char *keep2)
         up_retire_generation(path);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+#else
+    DIR *d = up_dir_stream(up_open_runtime_dir("versions", false));
+    if (!d)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(d))) {
+        const char *name = entry->d_name;
+        if (!up_id_ok(name) || (keep1 && !strcmp(name, keep1)) || (keep2 && !strcmp(name, keep2)))
+            continue;
+        up_retire_generation_at(dirfd(d), name);
+    }
+    closedir(d);
 #endif
 }
 
@@ -1108,22 +2084,36 @@ static void up_prune_versions(const char *keep1, const char *keep2)
 // turned into a verified one.
 static bool up_return_to_fallback(const up_current_t *c, const char *what)
 {
+#ifdef _WIN32
     char why[128], failed[96], good[96];
     if (!*c->fallback || !up_version_exists(c->fallback))
         return false;
     Q_strlcpy(failed, c->active, sizeof(failed));
     Q_strlcpy(good, c->fallback, sizeof(good));
-    char dir[MAX_OSPATH], path[MAX_OSPATH];
+    char dir[MAX_OSPATH];
     if (!OTX_RootPath(dir, sizeof(dir), va("runtime/versions/%s", good)) ||
-        Q_snprintf(path, sizeof(path), "%s/manifest.json", dir) >= sizeof(path))
+        !up_verify_fallback(dir, good, why, sizeof(why)) ||
+        !up_add_failed(failed) || !up_write_current(good, NULL, true, why, sizeof(why)))
         return false;
-    oj_node_t *manifest = OJ_LoadFile(path, 8 << 20, why, sizeof(why));
-    bool valid = manifest && !strcmp(good, OJ_GetStr(manifest, "package_id", "")) &&
-                 up_package_ok(manifest, false, why, sizeof(why)) &&
-                 up_verify_tree(dir, manifest, NULL, why, sizeof(why));
-    OJ_Free(manifest);
-    if (!valid || !up_add_failed(failed) || !up_write_current(good, NULL, true, why, sizeof(why)))
+#else
+    char journal[MAX_OSPATH];
+    const char *failed = c->active, *good = c->fallback;
+    if (up_current_seq(c) < 0)
         return false;
+    int seq = up_version_seq(good);
+    if (seq < 0)
+        return false;
+    if (!seq) {
+        up_report(failed, "no earlier working version to return to");
+        return false;
+    }
+    if (!OTX_RootPath(journal, sizeof(journal), "journal.json")) {
+        up_report("cannot record the rollback", "journal path is too long");
+        return false;
+    }
+    if (!up_restore_fallback(good, failed, journal) || !up_recover_journal())
+        return false;
+#endif
     up.state = U_ROLLED_BACK;
     Q_snprintf(up.message, sizeof(up.message), "%s", failed);
     Com_Printf("OpenTDM-X: %s %s; the last working version %s is active again.\n", failed, what, good);
@@ -1134,9 +2124,139 @@ static void up_forget_staged(void)
 {
     up_set("staged_package", NULL, false);
     up_set("staged_tx", NULL, false);
+#ifndef _WIN32
+    up_set("staged_version", NULL, false);
+#endif
 }
 
+#ifndef _WIN32
+static bool up_tx_ok(const char *tx)
+{
+    return strlen(tx) == sizeof("txn-XXXXXX") - 1 && !strncmp(tx, "txn-", 4) && up_id_ok(tx);
+}
+
+static void up_cleanup_stages(void)
+{
+    DIR *d = up_dir_stream(OTX_OpenRootDir("staging", 0));
+    if (!d)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(d))) {
+        const char *tx = entry->d_name;
+        if (!up_tx_ok(tx) || !strcmp(tx, up_get("staged_tx", "")))
+            continue;
+        int fd = OTX_OpenDir(dirfd(d), tx, 0);
+        if (fd >= 0) {
+            if (!flock(fd, LOCK_EX | LOCK_NB) && !up_move_to_cleanup(dirfd(d), tx, "stage"))
+                up_report("cannot remove abandoned staging files", strerror(errno));
+            close(fd);
+        }
+    }
+    closedir(d);
+}
+
+static bool up_journal(const char *path, const char *state, const char *tx, const char *to, const char *from)
+{
+    oj_writer_t w = { 0 };
+    OJW_Open(&w, '{');
+    OJW_KeyStr(&w, "format", "q2prox-otx-journal");
+    OJW_KeyStr(&w, "state", state);
+    OJW_KeyStr(&w, "tx", tx);
+    OJW_KeyStr(&w, "to", to);
+    OJW_KeyStr(&w, "from", from);
+    OJW_Close(&w, '}');
+    bool ok = up_write_atomic(path, &w, 0);
+    int err = errno;
+    OJW_Free(&w);
+    if (!ok)
+        up_report("cannot write activation journal", strerror(err));
+    return ok;
+}
+
+static oj_node_t *up_load_activation_manifest(int package, char *why, size_t size)
+{
+    int fd = openat(package, "manifest.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        Q_snprintf(why, size, "cannot open the prepared manifest: %s", strerror(errno));
+        return NULL;
+    }
+    struct stat st;
+    FILE *f = NULL;
+    if (fstat(fd, &st)) {
+        Q_snprintf(why, size, "cannot inspect the prepared manifest: %s", strerror(errno));
+    } else if (!S_ISREG(st.st_mode)) {
+        Q_snprintf(why, size, "the prepared manifest is not a regular file");
+    } else if (st.st_size < 0 || st.st_size > (8 << 20)) {
+        Q_snprintf(why, size, "the prepared manifest is too large or unreadable");
+    } else if (!(f = fdopen(fd, "rb"))) {
+        Q_snprintf(why, size, "cannot read the prepared manifest: %s", strerror(errno));
+    }
+    if (!f) {
+        close(fd);
+        return NULL;
+    }
+
+    size_t len = st.st_size;
+    char *data = malloc(len + 1);
+    oj_node_t *manifest = NULL;
+    if (data && fread(data, 1, len, f) == len) {
+        data[len] = 0;
+        manifest = OJ_Parse(data, len, why, size);
+    } else {
+        Q_snprintf(why, size, "cannot read the prepared manifest");
+    }
+    free(data);
+    fclose(f);
+    return manifest;
+}
+
+static int up_verify_activation(int package, const char *id, char *why, size_t size)
+{
+    char src[40];
+    char path[MAX_OSPATH];
+    Q_snprintf(src, sizeof(src), "/proc/self/fd/%d/.", package);
+    oj_node_t *manifest = up_load_activation_manifest(package, why, size);
+    if (!manifest)
+        return 0;
+    int seq = 0;
+    if (strcmp(OJ_GetStr(manifest, "package_id", ""), id)) {
+        Q_snprintf(why, size, "staged manifest has a different package id");
+    } else if (up_package_ok(manifest, false, why, size) &&
+               up_verify_tree(src, manifest, NULL, why, size) &&
+               OTX_HostValidateDir(src, why, size)) {
+        // Host validation requires the dedicated server to be in the manifest.
+        if (Q_strlcpy(path, OJ_GetStr(OJ_Get(manifest, "runtime"), "dedicated", ""), sizeof(path)) >= sizeof(path)) {
+            Q_snprintf(why, size, "server path is too long");
+        } else {
+            const char *name;
+            int parent = OTX_OpenParent(package, path, 0, &name);
+            int fd = parent < 0 ? -1 : openat(parent, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            struct stat st;
+            if (fd < 0 || fstat(fd, &st))
+                Q_snprintf(why, size, "cannot open the dedicated server: %s", strerror(errno));
+            else if (!S_ISREG(st.st_mode) || st.st_nlink != 1)
+                Q_snprintf(why, size, "the dedicated server is not a regular file with one link");
+            else if (fchmod(fd, 0755))
+                Q_snprintf(why, size, "cannot make the server executable: %s", strerror(errno));
+            else
+                seq = OJ_GetInt(manifest, "release_seq", 0);
+            if (fd >= 0)
+                close(fd);
+            if (parent >= 0)
+                close(parent);
+        }
+    }
+    OJ_Free(manifest);
+    return seq;
+}
+#endif
+
+#ifdef _WIN32
 static void up_activate_staged(void)
+#else
+// A busy transaction is retried with no root lock held.
+static bool up_activate_staged(int *root_fd, up_startup_wait_t *wait)
+#endif
 {
 #ifdef _WIN32
     const char *id = up_get("staged_package", ""), *tx = up_get("staged_tx", "");
@@ -1253,10 +2373,154 @@ static void up_activate_staged(void)
     Q_strlcpy(up.message, installed_version, sizeof(up.message));
     Com_Printf(OTX_RussianUI() ? "OpenTDM-X обновлён до %s. Можно запускать игру с ботами.\n" :
                "OpenTDM-X updated to %s. You can start a bot game.\n", installed_version);
+#else
+    char journal[MAX_OSPATH], why[256];
+    char id[65], tx[sizeof("txn-XXXXXX")], version[128];
+    const char *saved_id = up_get("staged_package", ""), *saved_tx = up_get("staged_tx", "");
+    if (!up_id_ok(saved_id) || !up_tx_ok(saved_tx) || !OTX_RootPath(journal, sizeof(journal), "journal.json")) {
+        up_report("cannot activate the prepared update", "invalid package, transaction or path");
+        up_forget_staged();
+        up_save(0);
+        return true;
+    }
+    Q_strlcpy(id, saved_id, sizeof(id));
+    Q_strlcpy(tx, saved_tx, sizeof(tx));
+    Q_strlcpy(version, up_get("staged_version", id), sizeof(version));
+    int staging = OTX_OpenRootDir("staging", 0);
+    int lease = staging < 0 ? -1 : OTX_OpenDir(staging, tx, 0);
+    if (lease < 0) {
+        if (staging >= 0)
+            up_close_preserving_errno(staging);
+        if (errno == ENOENT) {
+            up_forget_staged();
+            up_save(0);
+        } else {
+            up_report("cannot open the activation transaction", strerror(errno));
+        }
+        return true;
+    }
+    int rc;
+    do {
+        rc = flock(lease, LOCK_EX | LOCK_NB);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        int err = errno;
+        close(lease);
+        close(staging);
+        if (err == EWOULDBLOCK)
+            return false;
+        up_report("cannot lock the activation transaction", strerror(err));
+        return true;
+    }
+    close(*root_fd);
+    int versions = -1;
+    int package = OTX_OpenDir(lease, "package", 0);
+    int stat_error = package < 0 ? errno : 0;
+    int staged_seq = 0;
+    if (package >= 0)
+        staged_seq = up_verify_activation(package, id, why, sizeof(why));
+    else if (stat_error == ENOTDIR || stat_error == ELOOP) {
+        Q_strlcpy(why, "not a package directory", sizeof(why));
+        stat_error = 0;
+    }
+    *root_fd = up_root_lock_startup(wait);
+    if (*root_fd < 0)
+        goto release;
+    if (!up_recover_journal() || strcmp(tx, up_get("staged_tx", "")) ||
+        strcmp(id, up_get("staged_package", "")))
+        goto release;
+    if (!up_same_dir(staging, tx, lease)) {
+        up_report("activation deferred; the transaction changed", strerror(errno));
+        goto release;
+    }
+    up_current_t c = up_read_current();
+    int active_seq = up_current_seq(&c);
+    if (active_seq < 0 || up_version_exists(c.fallback) < 0)
+        goto release;
+    if (stat_error && stat_error != ENOENT) {
+        up_report("cannot inspect the prepared package", strerror(stat_error));
+        goto release;
+    }
+    bool active = active_seq > 0 && !strcmp(c.active, id);
+    bool rejected = up_blocked(up.saved, id);
+    bool superseded = staged_seq > 0 && staged_seq <= active_seq;
+    if (active || rejected || !staged_seq || superseded) {
+        if (!up_move_to_cleanup(staging, tx, "stage")) {
+            up_report("cannot discard the prepared update", strerror(errno));
+            goto release;
+        }
+        up_forget_staged();
+        if (active)
+            up_set("activated", id, false);
+        else if (superseded)
+            up_report("prepared package skipped", "an equal or newer release is already active");
+        else if (rejected || !stat_error)
+            up_report("prepared package rejected", rejected ? "package has already failed" : why);
+        up_save(0);
+        goto release;
+    }
+    bool keep_active = c.verified && active_seq > 0;
+    const char *fallback = keep_active ? c.active : c.fallback;
+    int fallback_seq = keep_active ? active_seq : up_version_seq(fallback);
+    if (fallback_seq < 0)
+        goto release;
+    if (!strcmp(fallback, id) || !fallback_seq)
+        fallback = NULL;
+    versions = up_open_runtime_dir("versions", true);
+    if (versions < 0) {
+        up_report("cannot open the activation destination", strerror(errno));
+        goto release;
+    }
+    struct stat st;
+    if (!fstatat(versions, id, &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT) {
+        up_report("activation deferred", "destination generation already exists or is inaccessible");
+        goto release;
+    }
+    if (!up_same_dir(lease, "package", package)) {
+        up_report("activation deferred; the prepared package changed", strerror(errno));
+        goto release;
+    }
+    // Recovery can see the same active ID before and after the move.
+    if (!active_seq && c.verified && !strcmp(c.active, id) &&
+        !up_write_current(c.active, c.fallback, false, why, sizeof(why))) {
+        up_report("activation deferred; cannot reset generation verification", why);
+        goto release;
+    }
+    up.state = U_ACTIVATING;
+    if (!up_journal(journal, "moving", tx, id, c.active))
+        goto release;
+    OTX_UpdateTestPause();
+    if (!up_same_dir(lease, "package", package) || up_rename_noreplace(lease, "package", versions, id)) {
+        up_report("cannot move the prepared package", strerror(errno));
+        if (unlink(journal))
+            up_report("cannot remove activation journal", strerror(errno));
+        goto release;
+    }
+    OTX_UpdateTestPause();
+    if (!up_write_current(id, fallback, false, why, sizeof(why))) {
+        up_report("activation failed, previous generation kept", why);
+        up_recover_journal();
+        goto release;
+    }
+    OTX_UpdateTestPause();
+    if (!up_recover_journal())
+        goto release;
+    up.state = U_READY;
+    Q_strlcpy(up.message, version, sizeof(up.message));
+    Com_Printf("OpenTDM-X updated to %s.\n", version);
+release:
+    if (versions >= 0)
+        close(versions);
+    if (package >= 0)
+        close(package);
+    close(lease);
+    close(staging);
+    return true;
 #endif
 }
 
 // An interrupted activation never leaves a half-installed generation current.
+#ifdef _WIN32
 static bool up_recover_journal(void)
 {
     char journal[MAX_OSPATH], err[64];
@@ -1276,12 +2540,10 @@ static bool up_recover_journal(void)
     if (strcmp(c.active, to) && strcmp(c.fallback, to)) {
         char dst[MAX_OSPATH];
         OTX_RootPath(dst, sizeof(dst), va("runtime/versions/%s", to));
-#ifdef _WIN32
         if (!up_retire_generation(dst)) {
             OJ_Free(j);
             return false;
         }
-#endif
         // the moved files were the prepared update: prepare it again from
         // the kept download on the next check
         up_forget_staged();
@@ -1290,7 +2552,123 @@ static bool up_recover_journal(void)
     OJ_Free(j);
     return remove(journal) == 0;
 }
+#else
+static bool up_recover_journal(void)
+{
+    char journal[MAX_OSPATH], err[128];
+    struct stat st;
+    if (!OTX_RootPath(journal, sizeof(journal), "journal.json"))
+        return false;
+    if (lstat(journal, &st)) {
+        if (errno == ENOENT)
+            return true;
+        up_report("cannot read activation journal", strerror(errno));
+        return false;
+    }
+    oj_node_t *j = OJ_LoadFile(journal, 65536, err, sizeof(err));
+    const char *to = OJ_GetStr(j, "to", ""), *tx = OJ_GetStr(j, "tx", ""), *from = OJ_GetStr(j, "from", "");
+    const char *state = OJ_GetStr(j, "state", "");
+    bool rollback = !strcmp(state, "rollback");
+    bool ok = false;
+    int staging = -1;
+    if (!j || !up_id_ok(to) || (rollback ? !up_id_ok(from) || !strcmp(to, from) :
+        strcmp(state, "moving") || !up_tx_ok(tx) || (*from && !up_id_ok(from)))) {
+        up_report("cannot read activation journal", j ? "invalid generation or transaction" : err);
+        goto done;
+    }
+    up_current_t c = up_read_current();
+    int active_seq = up_current_seq(&c);
+    if (active_seq < 0)
+        goto done;
+    if (up_version_exists(c.fallback) < 0)
+        goto done;
+    bool committed = !strcmp(c.active, to);
+    if (!committed && strcmp(c.active, from)) {
+        up_report("cannot recover the update journal", "current.json does not match the recorded generations");
+        goto done;
+    }
+    bool missing_activation = !rollback && committed && !active_seq;
+    if (missing_activation) {
+        up_report("cannot recover the activation", "published generation is unavailable");
+        int fallback_seq = up_version_seq(c.fallback);
+        if (fallback_seq < 0)
+            goto done;
+        if (fallback_seq > 0) {
+            up_return_to_fallback(&c, "is unavailable");
+            goto done; // Activation failed even if the fallback was restored.
+        }
+    }
+    if (rollback) {
+        int seq = committed ? active_seq : up_version_seq(to);
+        if (seq < 0)
+            goto done;
+        if (!seq || (committed ? !c.verified : strcmp(c.fallback, to))) {
+            up_report("cannot recover the rollback", "working generation is unavailable");
+            goto done;
+        }
+        if (!committed && !up_restore_fallback(to, from, NULL))
+            goto done;
+        if (!up_add_failed(from))
+            goto done;
+    } else {
+        staging = OTX_OpenRootDir("staging", 0);
+        int staging_error = staging < 0 ? errno : 0;
+        if (staging_error && staging_error != ENOENT) {
+            up_report("cannot open the activation transaction", strerror(staging_error));
+            goto done;
+        }
+        if (!committed && strcmp(c.fallback, to)) {
+            int exists = up_version_exists(to);
+            if (exists < 0)
+                goto done;
+            if (exists) {
+                int source_error = staging_error;
+                if (staging >= 0) {
+                    int stage = OTX_OpenDir(staging, tx, 0);
+                    if (stage < 0) {
+                        source_error = errno;
+                    } else {
+                        if (fstatat(stage, "package", &st, AT_SYMLINK_NOFOLLOW))
+                            source_error = errno;
+                        close(stage);
+                    }
+                }
+                // A source still in staging means the move never installed the destination.
+                if (source_error == ENOENT)
+                    source_error = up_retire_generation(to) ? 0 : errno;
+                if (source_error) {
+                    up_report("cannot recover the interrupted generation", strerror(source_error));
+                    goto done;
+                }
+            }
+        }
+        if (staging >= 0 && !up_move_to_cleanup(staging, tx, "stage")) {
+            up_report("cannot clean the activation transaction", strerror(errno));
+            goto done;
+        }
+        if (!strcmp(up_get("staged_tx", ""), tx))
+            up_forget_staged();
+        if (committed && !missing_activation)
+            up_set("activated", to, false);
+        if (!up_save(0))
+            goto done;
+    }
+    if (unlink(journal)) {
+        up_report("cannot remove activation journal", strerror(errno));
+        goto done;
+    }
+    if (!rollback && !committed)
+        Com_Printf("OpenTDM-X: an interrupted update was rolled back.\n");
+    ok = !missing_activation;
+done:
+    if (staging >= 0)
+        close(staging);
+    OJ_Free(j);
+    return ok;
+}
+#endif
 
+#ifdef _WIN32
 static bool up_handshake(const char *id, bool ok, const char *reason)
 {
     up_current_t c = up_read_current();
@@ -1322,13 +2700,100 @@ bool OTX_UpdateHandshakeResult(const char *id, bool ok, const char *reason)
     up_release();
     return saved;
 }
+#else
+otx_handshake_result_t OTX_UpdateHandshakeResult(const char *generation, bool ok)
+{
+    int fd = up_root_lock();
+    if (fd < 0) {
+        if (errno == EWOULDBLOCK) {
+            Q_strlcpy(up.pending_generation, generation, sizeof(up.pending_generation));
+            up.pending_handshake_ok = ok;
+            return OTX_HANDSHAKE_BUSY;
+        }
+        up_report("cannot lock the bot directory", strerror(errno));
+        return OTX_HANDSHAKE_STORAGE_ERROR;
+    }
+    if (!strcmp(up.pending_generation, generation))
+        up.pending_generation[0] = 0;
+    up_current_t c = up_read_current();
+    char why[128];
+    bool reload = false;
+    otx_handshake_result_t result = OTX_HANDSHAKE_STORAGE_ERROR;
+    if (c.unreadable)
+        goto done;
+    result = OTX_HANDSHAKE_STALE;
+    if (!c.present || strcmp(c.active, generation))
+        goto done;
+    if (c.verified) {
+        result = OTX_HANDSHAKE_CONFIRMED;
+        goto done;
+    }
+
+    result = OTX_HANDSHAKE_STORAGE_ERROR;
+    if (!up_recover_journal())
+        goto done;
+    c = up_read_current();
+    if (c.unreadable)
+        goto done;
+    if (!c.present || strcmp(c.active, generation)) {
+        result = OTX_HANDSHAKE_STALE;
+    } else if (c.verified) {
+        result = OTX_HANDSHAKE_CONFIRMED;
+    } else if (ok) {
+        if (up_write_current(c.active, c.fallback, true, why, sizeof(why)))
+            result = OTX_HANDSHAKE_SAVED;
+        else
+            up_report("cannot confirm the generation", why);
+    } else {
+        if (otx.loaded && !strcmp(otx.package_id, generation)) {
+            OTX_HostUnload();
+            reload = true;
+        }
+        if (up_return_to_fallback(&c, "did not start")) {
+            result = OTX_HANDSHAKE_SAVED;
+            reload = true;
+        }
+    }
+done:
+    close(fd);
+    if (reload) {
+        if (result == OTX_HANDSHAKE_SAVED)
+            OTX_SessionStop();
+        OTX_HostReload();
+    }
+    return result;
+}
+
+static otx_handshake_result_t up_retry_handshake(void)
+{
+    char generation[sizeof(up.pending_generation)];
+    Q_strlcpy(generation, up.pending_generation, sizeof(generation));
+    up.pending_generation[0] = 0;
+    return OTX_UpdateHandshakeResult(generation, up.pending_handshake_ok);
+}
+#endif
 
 // The active generation cannot be loaded (damaged after its activation):
 // the last working one is made active again; the host then reloads.
 bool OTX_UpdateRecoverLoadFailure(const char *why)
 {
+#ifndef _WIN32
+    char generation[65];
+    const char *path = strrchr(otx.dir, '/');
+    if (!path || Q_strlcpy(generation, path + 1, sizeof(generation)) >= sizeof(generation) ||
+        !OTX_StateWritable())
+        return false;
+    int fd = up_root_lock();
+    if (fd < 0)
+        return false;
+    if (up_active_seq() < 0 || !up_recover_journal()) {
+        close(fd);
+        return false;
+    }
+#endif
     up_current_t c = up_read_current();
     char what[256];
+#ifdef _WIN32
     if (!c.present || !OTX_StateWritable())
         return false;
     Q_snprintf(what, sizeof(what), "could not be loaded (%s)", why);
@@ -1340,6 +2805,19 @@ bool OTX_UpdateRecoverLoadFailure(const char *why)
         up_prune_versions(c.fallback, NULL);
     up_release();
     return ok;
+#else
+    bool rolled_back = false;
+    if (c.present && !strcmp(c.active, generation)) {
+        Q_snprintf(what, sizeof(what), "could not be loaded (%s)", why);
+        rolled_back = up_return_to_fallback(&c, what);
+        if (rolled_back)
+            up_prune_versions(c.fallback, NULL);
+    }
+    close(fd);
+    if (rolled_back)
+        up_sweep_cleanup();
+    return rolled_back;
+#endif
 }
 
 // ---------------------------------------------------------------- restart
@@ -1371,6 +2849,10 @@ static void up_relaunch(void)
     } else {
         Q_snprintf(up.message, sizeof(up.message), "cannot restart Q2PRO-X (%lu)", GetLastError());
     }
+#elif defined(__linux__) && USE_OTX_LOCAL
+    Sys_SetUpdateRestart(true);
+    Com_Quit(NULL, ERR_DISCONNECT);
+    Sys_SetUpdateRestart(false);
 #endif
 }
 
@@ -1430,18 +2912,38 @@ static void up_schedule(void)
 
 static void up_finish(void)
 {
+#ifdef _WIN32
     char path[MAX_OSPATH], why[128], err[64];
+#else
+    char err[64];
+#endif
     job_t job = up.job;
 #ifdef _WIN32
     WaitForSingleObject(up.thread, INFINITE);
     CloseHandle(up.thread);
     up.thread = NULL;
+#else
+    int fd = -1, lock_error = 0;
+    if (!InterlockedCompareExchange(&up.cancel, 0, 0) &&
+        (job == JOB_CHECK || up.result_state == U_STAGED)) {
+        fd = up_root_lock();
+        if (fd < 0 && errno == EWOULDBLOCK)
+            return; // finished worker; publish on a later frame
+        if (fd < 0)
+            lock_error = errno;
+    }
+    int slow_ms = up.input.slow_ms;
+    pthread_join(up.thread, NULL);
+    up_free_input();
+    if (InterlockedCompareExchange(&up.cancel, 0, 0))
+        up_result(U_CANCELLED, "cancelled");
 #endif
     up.job = JOB_NONE;
     up.state = up.result_state;
     Q_strlcpy(up.message, up.result_message, sizeof(up.message));
     if (job == JOB_CHECK) {
         time_t now = time(NULL);
+#ifdef _WIN32
         if (up.result_list && OTX_RootPath(path, sizeof(path), "cache")) {
             FILE *f;
             CreateDirectoryA(path, NULL);
@@ -1456,6 +2958,13 @@ static void up_finish(void)
         free(up.result_list);
         free(up.result_etag);
         up.result_list = up.result_etag = NULL;
+#else
+        if (up.result_rejections[0])
+            Com_Printf("%s", up.result_rejections);
+        if (lock_error)
+            up_report("cannot lock the bot directory", strerror(lock_error));
+        if (fd >= 0) {
+#endif
         if (up.state == U_CHECK_FAILED) {
             int fails = atoi(up_get("fail_count", "0")) + 1;
             int delay = up.result_retry_after > 0 ? up.result_retry_after : Q_clip(300 << Q_clip(fails, 0, 5), 300, 7200);
@@ -1468,6 +2977,12 @@ static void up_finish(void)
             if (!up.manual && up.due_key[0])
                 up_set("last_due_key", up.due_key, false);
         }
+#ifndef _WIN32
+            if (up.state != U_CANCELLED)
+                up_save(0);
+            close(fd);
+        }
+#endif
         OJ_Free(up.candidate);
         up.candidate = NULL;
         if (up.state == U_AVAILABLE && up.result_descriptor) {
@@ -1476,7 +2991,9 @@ static void up_finish(void)
                 OJ_Free(up.candidate);
                 up.candidate = NULL;
                 up.state = U_NO_RELEASE;
+#ifdef _WIN32
                 up_release();
+#endif
                 UI_OTXInvalidate();
                 return;
             }
@@ -1488,7 +3005,15 @@ static void up_finish(void)
             if (cl_otx_update_auto_download->integer && !OTX_UpdateStaged())
                 OTX_UpdateDownload();
         }
+#ifndef _WIN32
+        else {
+            char status[512];
+            OTX_UpdateStateText(status, sizeof(status));
+            Com_Printf("OpenTDM-X: %s.\n", status);
+        }
+#endif
     } else if (job == JOB_DOWNLOAD) {
+#ifdef _WIN32
         if (up.state == U_STAGED && !up_blocked(up.saved, OJ_GetStr(up.candidate, "package_id", ""))) {
             up_set("staged_package", OJ_GetStr(up.candidate, "package_id", ""), false);
             up_set("staged_tx", up.staged_tx, false);
@@ -1497,20 +3022,78 @@ static void up_finish(void)
                        "OpenTDM-X: update %s downloaded and verified. Restart Q2PRO-X to install it.\n",
                        OJ_GetStr(up.candidate, "version", "?"));
         } else {
+#else
+        bool keep = false;
+        if (up.state == U_STAGED) {
+            const char *id = OJ_GetStr(up.candidate, "package_id", "");
+            if (lock_error)
+                up_report("cannot lock the bot directory", strerror(lock_error));
+            else if (up_recover_journal()) {
+                int seq = up_active_seq();
+                if (seq < 0) {
+                    // The reader reported the error.
+                } else if (up_blocked(up.saved, id)) {
+                    up_report("cannot publish the download", "package has already failed");
+                } else if (OTX_UpdateStaged()) {
+                    Com_Printf("OpenTDM-X: update %s was already prepared.\n", up_get("staged_version", "?"));
+                } else if (seq >= OJ_GetInt(up.candidate, "release_seq", 0)) {
+                    up.state = U_UP_TO_DATE;
+                } else {
+                    int staging = OTX_OpenRootDir("staging", 0);
+                    if (staging < 0 || !up_same_dir(staging, up.staged_tx, up.stage_fd) ||
+                        up_rename_noreplace(up.stage_fd, "archive.zip.part", up.stage_fd, "archive.zip")) {
+                        up_report("cannot publish the download", strerror(errno));
+                        if (staging >= 0)
+                            close(staging);
+                        goto release_download;
+                    }
+                    close(staging);
+                    up_set("staged_package", id, false);
+                    up_set("staged_tx", up.staged_tx, false);
+                    up_set("staged_version", OJ_GetStr(up.candidate, "version", ""), false);
+                    keep = up_save(slow_ms);
+                    if (!keep) {
+                        OJ_Free(up.saved);
+                        up.saved = up_load_saved();
+                    } else {
+                        Com_Printf("OpenTDM-X: update %s downloaded and verified. Restart Q2PRO-X to install it.\n",
+                                   up_get("staged_version", "?"));
+                    }
+                }
+            }
+        }
+release_download:
+        if (fd >= 0)
+            close(fd);
+        up_release_stage(keep);
+        if (up.state != U_STAGED) {
+#endif
             char status[512];
             OTX_UpdateStateText(status, sizeof(status));
             Com_Printf("OpenTDM-X: %s.\n", status);
         }
     }
+#ifdef _WIN32
     (void)why;
     up_release();
+#endif
     UI_OTXInvalidate();
 }
 
 void OTX_UpdateFrame(void)
 {
+#ifdef _WIN32
     if (up_busy() && InterlockedCompareExchange(&up.done, 0, 0))
+#else
+    if (up.pending_generation[0])
+        up_retry_handshake();
+    if (up.job != JOB_NONE && up_worker_done())
+#endif
         up_finish();
+#ifndef _WIN32
+    if (up.pending_job != JOB_NONE && up.job == JOB_NONE)
+        up_start(up.pending_job);
+#endif
     if (up.auto_download_requested && !up_busy()) {
         up.auto_download_requested = false;
         if (cl_otx_update_auto_download->integer && OTX_UpdateAvailable())
@@ -1555,6 +3138,12 @@ void OTX_UpdateDownload(void)
     }
     up.auto_download_requested = false;
     up_start(JOB_DOWNLOAD);
+#ifndef _WIN32
+    if (up.pending_job != JOB_NONE) {
+        Com_Printf("OpenTDM-X: waiting for the bot directory lock before downloading.\n");
+        return;
+    }
+#endif
     if (up_busy())
         Com_Printf(OTX_RussianUI() ? "OpenTDM-X: начата загрузка %s. Игру можно продолжать.\n" :
                "OpenTDM-X: downloading %s. You can continue playing.\n", OJ_GetStr(up.candidate, "version", "?"));
@@ -1564,13 +3153,20 @@ void OTX_UpdateDownload(void)
 
 void OTX_UpdateCancel(void)
 {
+#ifndef _WIN32
+    if (up.pending_job != JOB_NONE) {
+        up.pending_job = JOB_NONE;
+        up.state = U_CANCELLED;
+        UI_OTXInvalidate();
+    }
+#endif
     if (up_busy())
         InterlockedExchange(&up.cancel, 1);
 }
 
 bool OTX_UpdateAvailable(void)
 {
-    return !up_busy() && up.candidate && !OTX_UpdateStaged() && OTX_StateWritable() &&
+    return !up_busy() && up.candidate && up.result_descriptor && !OTX_UpdateStaged() && OTX_StateWritable() &&
         (up.state == U_AVAILABLE || up.state == U_CANCELLED || up.state == U_ERROR);
 }
 
@@ -1594,6 +3190,12 @@ void OTX_UpdateStateText(char *out, size_t size)
 {
     bool ru = OTX_RussianUI();
     const char *cand = OJ_GetStr(up.candidate, "version", "?");
+#ifndef _WIN32
+    if (up.pending_job != JOB_NONE) {
+        Q_strlcpy(out, otx_ustr(ru, "waiting for the bot directory lock...", "ожидание блокировки каталога ботов..."), size);
+        return;
+    }
+#endif
     if (OTX_UpdateStaged() && !up_busy() && up.state != U_ACTIVATING) {
         Q_snprintf(out, size, ru ? "обновление %s подготовлено; нужен перезапуск Q2PRO-X" :
                    "update %s is ready; restart Q2PRO-X to install", up_get("staged_version", "?"));
@@ -1698,15 +3300,19 @@ static void OTX_UpdateDownload_f(void)
     OTX_UpdateDownload();
 }
 
-// $otx_update_busy: 1 while a check or a download runs (scripts wait on it)
+// $otx_update_busy: 1 while a check or download is waiting or running
 static size_t OTX_UpdateBusy_m(char *buffer, size_t size)
 {
     return Q_scnprintf(buffer, size, "%d", up_busy() ? 1 : 0);
 }
 
-// $otx_update_phase: idle, checking, downloading, unpacking or verifying
+// $otx_update_phase: idle, waiting, checking, downloading, unpacking or verifying
 static size_t OTX_UpdatePhase_m(char *buffer, size_t size)
 {
+#ifndef _WIN32
+    if (up.pending_job != JOB_NONE)
+        return Q_strlcpy(buffer, "waiting", size);
+#endif
     return Q_strlcpy(buffer, up.job == JOB_CHECK ? "checking" : up.job != JOB_DOWNLOAD ? "idle" :
                      up.progress == -2 ? "unpacking" : up.progress < 0 ? "verifying" : "downloading", size);
 }
@@ -1718,11 +3324,20 @@ static void OTX_UpdateCancel_f(void)
     OTX_UpdateCancel();
 }
 
+#if defined(__linux__) && USE_OTX_LOCAL
+// Exercise the menu action in a no-window test with a loopback source.
+static void OTX_UpdateTestRestart_f(void)
+{
+    if (Cmd_From() != FROM_STUFFTEXT && up_loopback_source(cl_otx_update_source->string))
+        OTX_UpdateRestart();
+}
+#endif
+
 // A distribution carries immutable input, never current.json or user state.
 // First install uses the same validation/transaction as downloaded updates.
+#ifdef _WIN32
 static void up_install_bundle(void)
 {
-#ifdef _WIN32
     char current[MAX_OSPATH], path[MAX_OSPATH], archive[MAX_OSPATH], stage[MAX_OSPATH];
     char tx[96], parent[MAX_OSPATH] = "", why[256] = "", hex[65];
     oj_node_t *desc = NULL, *manifest = NULL;
@@ -1805,8 +3420,8 @@ done:
         up_rmtree(parent);
     OJ_Free(manifest);
     OJ_Free(desc);
-#endif
 }
+#endif
 
 static void up_auto_download_changed(cvar_t *self)
 {
@@ -1815,13 +3430,20 @@ static void up_auto_download_changed(cvar_t *self)
     up.auto_download_requested = self->integer != 0;
 }
 
+#ifdef _WIN32
 void OTX_UpdateInit(void)
 {
     char path[MAX_OSPATH], err[64];
     memset(&up, 0, sizeof(up));
+#else
+void OTX_UpdateRegisterCvars(void)
+{
+#endif
     cl_otx_update_mode = Cvar_Get("cl_otx_update_mode", "1", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
     cl_otx_update_auto_download = Cvar_Get("cl_otx_update_auto_download", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
+#ifdef _WIN32
     cl_otx_update_auto_download->changed = up_auto_download_changed;
+#endif
     cl_otx_update_frequency = Cvar_Get("cl_otx_update_frequency", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
     cl_otx_update_weekdays = Cvar_Get("cl_otx_update_weekdays", "127", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
     cl_otx_update_every_days = Cvar_Get("cl_otx_update_every_days", "1", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
@@ -1830,6 +3452,14 @@ void OTX_UpdateInit(void)
     cl_otx_update_channel = Cvar_Get("cl_otx_update_channel", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
     cl_otx_update_source = Cvar_Get("cl_otx_update_source", "", CVAR_SESSION_ONLY);
     cl_otx_update_test_slow_ms = Cvar_Get("cl_otx_update_test_slow_ms", "0", CVAR_SESSION_ONLY);
+#ifndef _WIN32
+}
+
+void OTX_UpdateInit(void)
+{
+    memset(&up, 0, sizeof(up));
+    cl_otx_update_auto_download->changed = up_auto_download_changed;
+#endif
     Cmd_AddCommand("otx_update_check", OTX_UpdateCheck_f);
     Cmd_AddCommand("otx_update_download", OTX_UpdateDownload_f);
     Cmd_AddCommand("otx_update_cancel", OTX_UpdateCancel_f);
@@ -1837,7 +3467,6 @@ void OTX_UpdateInit(void)
     Cmd_AddMacro("otx_update_phase", OTX_UpdatePhase_m);
 #ifdef _WIN32
     InitializeCriticalSection(&up.lock);
-#endif
     if (OTX_RootPath(path, sizeof(path), "updater.json"))
         up.saved = OJ_LoadFile(path, 4 << 20, err, sizeof(err));
     if (!OTX_StateWritable())
@@ -1850,11 +3479,70 @@ void OTX_UpdateInit(void)
         }
         up_release();
     }
+#else
+    up.staging_fd = up.stage_fd = -1;
+#if defined(__linux__) && USE_OTX_LOCAL
+    Cmd_AddCommand("otx_update_test_restart", OTX_UpdateTestRestart_f);
+#endif
+    if (!OTX_StateWritable()) {
+        up.saved = up_load_saved();
+        return;
+    }
+    up_startup_wait_t wait = { .start = Sys_Milliseconds() };
+    int fd = up_root_lock_startup(&wait);
+    if (fd < 0) {
+        int err = errno;
+        up.saved = up_load_saved();
+        up_report("startup activation deferred; previous generation kept", strerror(err));
+        return;
+    }
+    up_current_t c = up_read_current();
+    if (up_current_seq(&c) < 0 || up_version_exists(c.fallback) < 0 || !up_recover_journal()) {
+        close(fd);
+        return;
+    }
+    static const char *const temps[] = { "updater.json.tmp", "current.json.tmp", "journal.json.tmp" };
+    for (int i = 0; i < q_countof(temps); i++) {
+        char path[MAX_OSPATH];
+        if (OTX_RootPath(path, sizeof(path), temps[i]) && unlink(path) && errno != ENOENT)
+            up_report("cannot remove a temporary state file", strerror(errno));
+    }
+    while (OTX_UpdateStaged() && !up_activate_staged(&fd, &wait)) {
+        close(fd);
+        fd = -1;
+        if (!up_startup_wait(&wait, "the activation transaction lock"))
+            break;
+        fd = up_root_lock_startup(&wait);
+        if (fd < 0)
+            break;
+        if (!up_recover_journal()) {
+            close(fd);
+            return;
+        }
+    }
+    if (fd < 0) {
+        up_report("startup activation deferred; previous generation kept", strerror(errno));
+        return;
+    }
+    c = up_read_current();
+    bool cleanup = up_current_seq(&c) >= 0 && up_version_exists(c.fallback) >= 0 && up_recover_journal();
+    if (cleanup && c.present)
+        up_prune_versions(c.active, c.fallback);
+    if (cleanup)
+        up_cleanup_stages();
+    close(fd);
+    if (cleanup)
+        up_sweep_cleanup();
+#endif
 }
 
 void OTX_UpdateShutdown(void)
 {
+#ifdef _WIN32
     if (up_busy()) {
+#else
+    if (up.job != JOB_NONE) {
+#endif
         // every phase of the worker polls the flag (HTTP progress, archive
         // chunks, file hashing), so the join is short; its state and lock
         // are released only after it has really stopped
@@ -1862,14 +3550,33 @@ void OTX_UpdateShutdown(void)
 #ifdef _WIN32
         WaitForSingleObject(up.thread, INFINITE);
         CloseHandle(up.thread);
+#else
+        pthread_join(up.thread, NULL);
+        up_release_stage(false);
+        up_free_input();
 #endif
     }
+#ifndef _WIN32
+    unsigned start = Sys_Milliseconds();
+    while (up.pending_generation[0] && up_retry_handshake() == OTX_HANDSHAKE_BUSY) {
+        unsigned elapsed = Sys_Milliseconds() - start;
+        if (elapsed >= 2000) {
+            up_report("cannot save the bot server handshake result before exit", "the bot directory is busy");
+            break;
+        }
+        Sys_Sleep(min(50u, 2000 - elapsed));
+    }
+#endif
     Cmd_RemoveCommand("otx_update_check");
     Cmd_RemoveCommand("otx_update_download");
     Cmd_RemoveCommand("otx_update_cancel");
+#ifdef _WIN32
     if (up.writer_depth)
         up_release();
     OJ_Free(up.check_saved);
+#elif defined(__linux__) && USE_OTX_LOCAL
+    Cmd_RemoveCommand("otx_update_test_restart");
+#endif
     OJ_Free(up.saved);
     OJ_Free(up.candidate);
     free(up.result_descriptor);

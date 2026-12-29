@@ -62,7 +62,9 @@ static char *Con_SelectionText(void)
             if (line->continuation && last + 1 == r) {
                 start = line->ts_len;
             } else {
+#ifdef _WIN32
                 result[out++] = '\r';
+#endif
                 result[out++] = '\n';
             }
         }
@@ -140,6 +142,9 @@ static int Con_MatchRank(const char *name)
 
 static void Con_AddMatch(const char *name, bool command, bool help)
 {
+#ifndef _WIN32
+    if (Q2PROX_NameHidden(name)) return;
+#endif
     if (strlen(name) >= sizeof(suggest.list[0].name) || strpbrk(name, " ;\"\r\n")) return;
     int rank = Con_MatchRank(name);
     if (rank < 0 && !help) return;
@@ -463,6 +468,9 @@ static void Con_DrawSuggestions(int bottom)
             const q2prox_cvar_info_t *info = Q2PROX_CvarInfo_Find(m->name);
             if (info) desc = ru && info->desc_ru ? info->desc_ru : info->desc;
             if (value_cells && Con_PublicVar(cv)) value = cv->string;
+#ifndef _WIN32
+            if (value && Q2PROX_ValueHidden(m->name, value)) value = NULL;
+#endif
         }
         bool selected = i == suggest.selected;
         if (selected) {
@@ -530,7 +538,11 @@ static bool Con_SelectionFixture(void)
     con_sel.focus = (con_point_t){0,0};
     con_sel.anchor = (con_point_t){con.current,5};
     char *result = Con_SelectionText();
+#ifdef _WIN32
     bool ok = result && !strcmp(result,"Rail / Рейл, Ёж! abc 12345\r\nQ2 AB");
+#else
+    bool ok = result && !strcmp(result,"Rail / Рейл, Ёж! abc 12345\nQ2 AB");
+#endif
     if (result) Z_Free(result);
     // Drag backward with the pointer over the oldest displayed row.
     int old_x = con_mouse_x, old_y = con_mouse_y;

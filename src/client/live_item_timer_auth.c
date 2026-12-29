@@ -29,7 +29,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "client/live_item_timer_auth_protocol.h"
 
 #if USE_CURL
-#include <curl/curl.h>
+#include "client/curl_protocols.h"
 #endif
 
 #ifdef _WIN32
@@ -504,6 +504,14 @@ static bool au_http_start(const char *url)
     la.easy = curl_easy_init();
     if (!la.easy)
         return false;
+    CURLcode rc = CL_CurlSetHttpProtocols(la.easy, false);
+    if (rc != CURLE_OK) {
+        Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_ITEM_TIMER_AUTH,
+                            "cannot restrict HTTP protocols: %s\n", curl_easy_strerror(rc));
+        curl_easy_cleanup(la.easy);
+        la.easy = NULL;
+        return false;
+    }
     la.headers = curl_slist_append(NULL, "Content-Type: application/octet-stream");
     la.headers = curl_slist_append(la.headers, "Accept: application/octet-stream");
     curl_easy_setopt(la.easy, CURLOPT_URL, url);
@@ -511,7 +519,6 @@ static bool au_http_start(const char *url)
     curl_easy_setopt(la.easy, CURLOPT_POSTFIELDS, la.reqbuf);
     curl_easy_setopt(la.easy, CURLOPT_POSTFIELDSIZE, (long)la.reqlen);
     curl_easy_setopt(la.easy, CURLOPT_HTTPHEADER, la.headers);
-    curl_easy_setopt(la.easy, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(la.easy, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(la.easy, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(la.easy, CURLOPT_SSL_VERIFYHOST, 2L);

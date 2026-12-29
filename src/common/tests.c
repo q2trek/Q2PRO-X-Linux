@@ -29,6 +29,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "client/sound/sound.h"
 
+#ifdef __linux__
+#include <pthread.h>
+#endif
+
 // test error shutdown procedures
 static void Com_Error_f(void)
 {
@@ -86,6 +90,23 @@ static q_noinline uint32_t *null_ptr(void)
     return (uint32_t *)1024;
 }
 
+#ifdef __linux__
+static q_noinline void crash_recurse(void)
+{
+    void (*volatile recurse)(void) = crash_recurse;
+    recurse();
+    recurse = NULL; // Keep a stack frame across the recursive call.
+}
+
+static void *crash_worker(void *stack_overflow)
+{
+    if (stack_overflow)
+        crash_recurse();
+    *null_ptr() = 0x123456;
+    return NULL;
+}
+#endif
+
 // test crash dumps and NX support
 static void Com_Crash_f(void)
 {
@@ -114,6 +135,20 @@ static void Com_Crash_f(void)
         ((void (*)(void))buf3)();
         Z_Free(buf3);
         break;
+#ifdef __linux__
+    case 4:
+        crash_recurse();
+        break;
+    case 5:
+    case 6: {
+        pthread_t thread;
+        int err = pthread_create(&thread, NULL, crash_worker, i == 6 ? &i : NULL);
+        if (err)
+            Com_Error(ERR_FATAL, "pthread_create: %s", strerror(err));
+        pthread_join(thread, NULL);
+        break;
+    }
+#endif
     default:
         *null_ptr() = 0x123456;
         break;

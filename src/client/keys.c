@@ -68,6 +68,29 @@ static byte     buttondown[256 / 8];
 
 static bool     key_overstrike;
 
+#ifndef _WIN32
+static bool     key_text_events_active;
+static bool     key_suppress_text;
+static unsigned key_console_toggle;
+
+void Key_SetTextEventsActive(bool active)
+{
+    key_text_events_active = active;
+    key_suppress_text = false;
+    key_console_toggle = 0;
+}
+#endif
+
+bool Key_TextEventsActive(void)
+{
+#ifdef _WIN32
+    extern bool Q2PROX_Win32_TextEventsActive(void);
+    return Q2PROX_Win32_TextEventsActive();
+#else
+    return key_text_events_active;
+#endif
+}
+
 typedef struct {
     const char  *name;
     int         keynum;
@@ -1041,6 +1064,18 @@ void Key_Event(unsigned key, bool down, unsigned time)
     Key_EventWithUIKey(key, key, down, time);
 }
 
+static const char *chase_command(unsigned key)
+{
+    const char *binding = keybindings[key];
+    if (!binding)
+        return NULL;
+    if (!Q_stricmp(binding, "+movedown"))
+        return "cmd invprev\n";
+    if (!Q_stricmp(binding, "+moveup") || !Q_stricmp(binding, "+2j"))
+        return "cmd invnext\n";
+    return NULL;
+}
+
 // Mouse routing follows SCR_UpdateScreen's paint order, top down. Execute
 // in the cvar browser is the special case that raises the console above it.
 static bool Key_OverlayAboveConsole(int key, bool down)
@@ -1065,7 +1100,7 @@ bool Key_ConsoleCovered(void)
     return Key_OverlayAboveConsole(0, false);
 }
 
-void Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time)
+static void dispatch_key(unsigned key, unsigned ui_key, unsigned physical, bool down, unsigned time)
 {
     char    *kb;
     char    cmd[MAX_STRING_CHARS];
@@ -1169,6 +1204,12 @@ void Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time)
         if (keydown[key] == 1) {
             Con_ToggleConsole_f();
         }
+#ifndef _WIN32
+        if (key_text_events_active && down) {
+            key_console_toggle = key;
+            key_suppress_text = true;
+        }
+#endif
         return;
     }
 
@@ -1388,11 +1429,11 @@ void Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time)
     if (cls.key_dest == KEY_GAME && key != K_SPACE && (key < K_MOUSE1 || key > K_MOUSELAST) &&
         keybindings[key] && MVD_IsDemoPlaying() &&
         (player_visible || MVD_GetChaseTarget())) {
-        const char *binding = keybindings[key];
-        bool prev = !Q_stricmp(binding, "+movedown");
-        if (prev || !Q_stricmp(binding, "+moveup") || !Q_stricmp(binding, "+2j")) {
-            if (down && keydown[key] == 1)
-                Cbuf_AddTextFrom(&cmd_buffer, prev ? "cmd invprev\n" : "cmd invnext\n",
+        const char *chase = chase_command(key);
+        if (chase) {
+            // A side-specific chase bind takes precedence over its synthetic modifier.
+            if (down && keydown[key] == 1 && (key == physical || !chase_command(physical)))
+                Cbuf_AddTextFrom(&cmd_buffer, chase,
                                  keybinding_remote[key] ? CMD_ORIGIN_REMOTE : CMD_ORIGIN_CONSOLE);
             if (down || !Q_IsBitSet(buttondown, key))
                 return;
@@ -1737,25 +1778,9 @@ void Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time)
     if (!(cls.key_dest & (KEY_MENU | KEY_CONSOLE | KEY_MESSAGE)) && OnlineMusic_OverlayCharEvent(key))
         return;
 
-    /* Q2PRO-X 2026-04-27: when the Win32 Unicode text-event path is
-     * live (Russian-input branch, Session 1 follow-up), the console
-     * and chat prompts get printable characters from WM_CHAR via
-     * Key_TextEvent(). Suppressing the legacy scancode-derived synth
-     * here is essential for non-ASCII keyboard layouts: otherwise
-     * the synth re-derives an ASCII byte from the physical key
-     * regardless of the active layout (typing Russian on a Russian
-     * layout would produce Latin letters AND the WM_CHAR Cyrillic
-     * codepoint, double-inserting). Menu text fields now use the same
-     * Win32 text-event path, so KEY_MENU is gated here as well. Browsers
-     * and overlays with their own search paths stay on their own routing.
-     * Non-Windows builds keep the legacy synth until a platform
-     * text-event path is added. */
-#ifdef _WIN32
-    extern bool Q2PROX_Win32_TextEventsActive(void);
-    if ((cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE | KEY_MENU))
-        && Q2PROX_Win32_TextEventsActive())
+    // Console, chat and menu fields already get printable input from the driver.
+    if ((cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE | KEY_MENU)) && Key_TextEventsActive())
         return;
-#endif
 
     if (cls.key_dest & KEY_CONSOLE) {
         Char_Console(key);
@@ -1766,20 +1791,80 @@ void Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time)
     }
 }
 
+void Key_EventWithUIKey(unsigned key, unsigned ui_key, bool down, unsigned time)
+{
+    dispatch_key(key, ui_key, key, down, time);
+}
+
+#ifndef _WIN32
+typedef void (*key_text_fn)(const char *);
+
+// Use the keyboard's modal precedence for commits, including IME commits
+// without a key press. An owner without a text field blocks the background.
+static key_text_fn key_text_owner(void)
+{
+    const keydest_t dest = cls.key_dest;
+    if (key_wait_cb || LH_HudEditActive() || OTH_HudEditActive() ||
+        DP_StripHudEditActive() || PBH_HudEditActive() ||
+        CL_NetworkGod_HudEditActive())
+        return NULL;
+    if (dest & KEY_CONSOLE)
+        return CTO_IsActive() ? NULL : Char_ConsoleText;
+
+    if ((!(dest & KEY_MENU) && MH_IsActive()) || SB_IsActive())
+        return NULL;
+    if (!(dest & KEY_MESSAGE) && CB_IsActive())
+        return CB_TextEvent;
+    if (DB_IsActive() || GS_IsActive())
+        return NULL;
+    if (dest == KEY_GAME) {
+        if (ModUI_Interactive())
+            return NULL;
+        if (CL_AvfxSurfaceDrawing_OverlayActive())
+            return CL_AvfxSurfaceDrawing_WantsText() ? CL_AvfxSurfaceDrawing_TextEvent : NULL;
+        if (CL_AvfxSurfaceVolumes_OverlayActive())
+            return CL_AvfxSurfaceVolumes_WantsText() ? CL_AvfxSurfaceVolumes_TextEvent : NULL;
+    }
+    if (!(dest & KEY_MESSAGE)) {
+        if (CL_NetworkGod_OverlayActive())
+            return NULL;
+        if (OnlineMusic_OverlayIsActive())
+            return OnlineMusic_OverlayTextEvent;
+    }
+    if (DP_IsActive())
+        return NULL;
+    if (dest & KEY_MESSAGE)
+        return Char_MessageText;
+    if (dest & KEY_MENU)
+        return UI_TextEvent;
+    return NULL;
+}
+#endif
+
 /*
 ===================
 Key_TextEvent
 
-Route a UTF-8-encoded codepoint (delivered by the Win32 WM_CHAR layer)
-into the active text destination. Console/chat/menu fields and modern
-overlays use this path so Windows layout switching (EN/RU) reaches the
-actual text control instead of the physical-key ASCII synth.
+Route a UTF-8-encoded codepoint from the video driver into the active
+text destination.
 ===================
 */
 void Key_TextEvent(const char *utf8)
 {
     if (!utf8 || !*utf8)
         return;
+#ifndef _WIN32
+    if (key_text_events_active) {
+        // SDL tracks the toggle by key event, independently of the WM_CHAR latch.
+        Con_ConsumeToggleSwallow();
+        if (!key_suppress_text && (!Key_IsDown(K_CTRL) || Key_IsDown(K_RALT))) {
+            key_text_fn owner = key_text_owner();
+            if (owner)
+                owner(utf8);
+        }
+        return;
+    }
+#endif
     /* Q2PRO-X 2026-05-15 (Bugs/57 PO 19:01): drop the trailing
      * WM_CHAR that arrives right after a `~` / `ё` console-toggle
      * keypress.  Win32 dispatches WM_KEYDOWN first (runs the bind
@@ -1848,20 +1933,43 @@ void Key_Event2(unsigned key, bool down, unsigned time)
     switch (key) {
     case K_LALT:
     case K_RALT:
-        Key_Event(K_ALT, down, time);
+        dispatch_key(K_ALT, K_ALT, key, down, time);
         break;
     case K_LCTRL:
     case K_RCTRL:
-        Key_Event(K_CTRL, down, time);
+        dispatch_key(K_CTRL, K_CTRL, key, down, time);
         break;
     case K_LSHIFT:
     case K_RSHIFT:
-        Key_Event(K_SHIFT, down, time);
+        dispatch_key(K_SHIFT, K_SHIFT, key, down, time);
         break;
     }
 
     Key_Event(key, down, time);
 }
+
+#ifndef _WIN32
+void Key_SdlKeyEvent(unsigned key, unsigned ui_key, bool down, bool repeat, unsigned time)
+{
+    // Changing destination can clear keydown[] during the toggle itself.
+    key_suppress_text = down && repeat && key && key == key_console_toggle;
+    if (key_suppress_text)
+        return;
+    if (key == key_console_toggle)
+        key_console_toggle = 0;
+    if (!key)
+        return;
+
+    key_text_fn owner = down ? key_text_owner() : NULL;
+    if (key == ui_key)
+        Key_Event2(key, down, time);
+    else
+        Key_EventWithUIKey(key, ui_key, down, time);
+    // A key that changed owners (e.g. closing a modal) must not type into the next field.
+    if (down && owner != key_text_owner())
+        key_suppress_text = true;
+}
+#endif
 
 /*
 ===================
@@ -1872,6 +1980,9 @@ void Key_ClearStates(void)
 {
     int     i;
 
+#ifndef _WIN32
+    key_suppress_text = false;
+#endif
     // hack for menu key binding
     if (key_wait_cb) {
         key_wait_cb(key_wait_arg, K_ESCAPE);

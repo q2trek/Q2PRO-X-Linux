@@ -1524,15 +1524,29 @@ void SB_WatchFrame(void)
     }
 }
 
+#ifndef _WIN32
+// Restart the join delay even when focus returns before the next SB_WatchFrame.
+void SB_WatchFocusLost(void)
+{
+    watch.countdown = watch.confirm = false;
+}
+#endif
+
 bool SB_WatchFullRow(serverslot_t *slot)
 {
     if (!cl_slot_watch || !cl_slot_watch->integer || slot->status!=SLOT_VALID || Key_IsDown(K_SHIFT)) return false;
     if (watch.active && watch.open && NET_IsEqualAdr(&watch.address,&slot->address))
         return false;
     const char *s=UI_GetColumn(slot->name,SB_COL_PLAYERS);
+#ifndef _WIN32
+    long current,maximum;   // %d keeps only the low bits of an oversized limit on LP64
+    return s && sscanf(s,"%ld/%ld",&current,&maximum)==2 && maximum>0 && maximum<=MAX_CLIENTS &&
+           current>=maximum && SB_WatchFull(&slot->address);
+#else
     int current,maximum;
     return s && sscanf(s,"%d/%d",&current,&maximum)==2 && maximum>0 && current>=maximum &&
            SB_WatchFull(&slot->address);
+#endif
 }
 
 static void SB_DoConnect(void)
@@ -2082,6 +2096,116 @@ static void sbsfx_check_(bool ok, const char *name)
     }
 }
 
+#ifndef _WIN32
+static serverslot_t *sbsfx_watch_row_(serverStatus_t *status, const char *limit)
+{
+    Q_snprintf(status->infostring, sizeof(status->infostring),
+               "\\hostname\\Fixture\\mapname\\base1\\maxclients\\%s", limit);
+    UI_StatusEvent(status);
+    for (int i = 0; i < UI_DebugServerCount(); i++)
+        if (NET_IsEqualAdr(&UI_GetServerSlot(i)->address, &net_from))
+            return UI_GetServerSlot(i);
+    return NULL;
+}
+
+/* Controlled replies and clock. Requests go only to a loopback UDP port. */
+static void SB_WatchFixture(void)
+{
+    unsigned char saved_watch[sizeof(watch)];
+    memcpy(saved_watch, &watch, sizeof(watch));
+    int saved_enabled = cl_slot_watch->integer, saved_interval = cl_slot_interval->integer;
+    unsigned saved_time = cls.realtime;
+    netadr_t saved_from = net_from;
+    serverStatus_t status = { .numPlayers = 1 };
+    Q_strlcpy(status.players[0].name, "Fixture", sizeof(status.players[0].name));
+
+    sbsfx_check_(NET_StringToAdr("127.0.0.1:27991", &net_from, PORT_SERVER) &&
+                 net_from.type == NA_IP, "watch: fixture uses IPv4 with a port");
+    watch.active = false;
+    cl_slot_watch->integer = 1;
+    serverslot_t *slot = sbsfx_watch_row_(&status, "4294967297");
+    sbsfx_check_(slot && !SB_WatchFullRow(slot) && !watch.active,
+                 "watch: 1/4294967297 cannot start waiting");
+    slot = sbsfx_watch_row_(&status, "2");
+    sbsfx_check_(slot && !SB_WatchFullRow(slot) && !watch.active,
+                 "watch: 1/2 connects instead of waiting");
+    slot = sbsfx_watch_row_(&status, "1");
+    cl_slot_watch->integer = 0;
+    sbsfx_check_(slot && !SB_WatchFullRow(slot) && !watch.active,
+                 "watch: disabled never starts waiting");
+    cl_slot_watch->integer = 1;
+    sbsfx_check_(slot && SB_WatchFullRow(slot) && watch.active,
+                 "watch: 1/1 starts waiting");
+
+    netadr_t server = net_from, other = net_from;
+    other.port ^= 1;
+    unsigned sent = watch.sent;
+    sbsfx_check_(!SB_WatchReply(&other, "\\maxclients\\2", 1, sent) && !watch.open,
+                 "watch: wrong port cannot open a slot");
+    sbsfx_check_(!SB_WatchReply(&server, "\\maxclients\\2", 1, sent - 1) && !watch.open,
+                 "watch: stale request cannot open a slot");
+    sbsfx_check_(!SB_WatchReply(&server, "\\maxclients\\0", 0, sent) &&
+                 !SB_WatchReply(&server, "\\maxclients\\4294967297", 0, sent) && !watch.open,
+                 "watch: invalid status limits cannot open a slot");
+    sbsfx_check_(SB_WatchReply(&server, "\\maxclients\\1", 1, sent) && !watch.open,
+                 "watch: full reply keeps waiting");
+    sbsfx_check_(SB_WatchReply(&server, "\\maxclients\\2", 1, sent) && watch.open,
+                 "watch: free slot is reported");
+
+    int rows = UI_DebugServerCount();
+    net_from = other;
+    UI_WatchStatus(&status, 1);
+    net_from = server;
+    sbsfx_check_(UI_DebugServerCount() == rows, "watch: background reply adds no row");
+
+    watch.countdown = watch.confirm = true;
+    SB_WatchFocusLost();
+    sbsfx_check_(watch.active && !watch.countdown && !watch.confirm,
+                 "watch: focus loss cancels the join delay");
+
+    watch.replied = cls.realtime;
+    cl_slot_interval->integer = 1;
+    SB_WatchFrame();
+    sent = cls.realtime;
+    bool first = watch.sent == sent;
+    cls.realtime = sent + 2999;
+    SB_WatchFrame();
+    bool early = watch.sent != sent;
+    cls.realtime = sent + 3000;
+    SB_WatchFrame();
+    sbsfx_check_(first && !early && watch.sent == sent + 3000, "watch: interval is at least 3 s");
+    cl_slot_interval->integer = 99;
+    cls.realtime = sent + 32999;
+    SB_WatchFrame();
+    early = watch.sent != sent + 3000;
+    cls.realtime = sent + 33000;
+    SB_WatchFrame();
+    sbsfx_check_(!early && watch.sent == sent + 33000, "watch: interval is at most 30 s");
+
+    cls.realtime = watch.replied + 59999;
+    SB_WatchFrame();
+    early = !watch.active;
+    cls.realtime++;
+    SB_WatchFrame();
+    sbsfx_check_(!early && !watch.active, "watch: stops after 60 s of silence");
+    SB_WatchFull(&server);
+    cls.realtime = watch.replied = watch.started + 1799999;
+    SB_WatchFrame();
+    early = !watch.active;
+    watch.replied = ++cls.realtime;
+    SB_WatchFrame();
+    sbsfx_check_(!early && !watch.active, "watch: stops after 30 min");
+    sbsfx_check_(SB_WatchFull(&server) && watch.active &&
+                 SB_WatchFull(&server) && !watch.active, "watch: repeat cancels");
+
+    memcpy(&watch, saved_watch, sizeof(watch));
+    cl_slot_watch->integer = saved_enabled;
+    cl_slot_interval->integer = saved_interval;
+    cls.realtime = saved_time;
+    net_from = saved_from;
+}
+#endif
+
 static void SB_StopFixture_f(void)
 {
     sbsfx_asserted = sbsfx_failed = 0;
@@ -2116,6 +2240,10 @@ static void SB_StopFixture_f(void)
                  "stop: the real UI_Frame path sends NO further pings");
     sbsfx_check_(UI_DebugServerCount() == rows,
                  "stop: the answered rows remain in the list");
+
+#ifndef _WIN32
+    SB_WatchFixture();
+#endif
 
     /* --- switching a tab during a scan cancels it and re-arms the new one --- */
     UI_TriggerServerRefresh(SYNTH);

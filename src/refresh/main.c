@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "gl.h"
+#include "client/q2prox_feature.h"
 #include "images.h"
 #include "gl_gpu_query_ring.h"
 #include "avfx_liquid_planar.h"
@@ -28296,7 +28297,8 @@ void R_EndFrame(void)
         && cl_avfx_stars_sync_debug)
     {
         int sync_mode = cl_avfx_stars_sync_debug->integer;
-        if (sync_mode == 3 || sync_mode == 4) {
+        if (sync_mode == 3 ||
+            (sync_mode == 4 && Q2PROX_FeatureAvailable(QFEAT_WINDOWS_ONLY))) {
             Sys_Sleep(0);
 #ifdef _WIN32
             if (sync_mode == 4)
@@ -28563,7 +28565,8 @@ static void GL_PrintCapabilities(void)
     /* HDR present surface (true hardware HDR output, distinct from internal HDR) */
     Com_Printf("HDR present surface (FP16):   %s  (gl_hdr_output=%d; internal HDR via gl_hdr; gl_hdr_info for detail)\n",
                gl_static.true_hdr_surface ? "ACTIVE" : "inactive",
-               gl_hdr_output ? gl_hdr_output->integer : 0);
+               Q2PROX_FeatureAvailable(QFEAT_HDR_OUTPUT) && gl_hdr_output
+                   ? gl_hdr_output->integer : 0);
     /* shader binary cache + prewarm */
     Com_Printf("Shader binary cache schema:  v%u   async/parallel prewarm: %s\n",
                GL_ShaderBinarySchemaVersion(),
@@ -28885,6 +28888,7 @@ static void GL_HDRInfo_f(void)
                            fi.sdr_target_selection[0] ? fi.sdr_target_selection : "unknown",
                            fi.sdr_target_primary_fallback ? "/primary-fallback" : "",
                            fi.sdr_pixel_format);
+#ifdef _WIN32
                 if (hi.status == VID_HDR_PROBE_OK && fi.sdr_target_known
                  && ((hi.device_name[0] && fi.sdr_target_device[0]
                       && strcmp(hi.device_name, fi.sdr_target_device))
@@ -28893,6 +28897,7 @@ static void GL_HDRInfo_f(void)
                                hi.device_name[0] ? hi.device_name : "unknown",
                                hi.bits_per_color);
                 }
+#endif
             }
             if (fi.have_matching)
                 Com_Printf("  Matching FP16 config:   count %d, R%dG%dB%dA%d float, depth %d, stencil %d, samples %d\n",
@@ -29229,7 +29234,8 @@ static void GL_Register(void)
      * vid_restart (same mechanism as gl_angle_backend).  0 = off (accepted
      * SDR path, byte-compatible), 1+ = attempt true HDR with auto-fallback
      * (>=2 treated as 1; no fake "force" the backend cannot honor). */
-    gl_hdr_output               = Cvar_Get("gl_hdr_output", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL | CVAR_REFRESH);
+    gl_hdr_output               = Cvar_Get("gl_hdr_output", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL |
+        (Q2PROX_FeatureAvailable(QFEAT_HDR_OUTPUT) ? CVAR_REFRESH : 0));
     gl_hdr_output_mode          = Cvar_Get("gl_hdr_output_mode", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
     gl_hdr_output_debug         = Cvar_Get("gl_hdr_output_debug", "0", 0);
     gl_hdr_scene_format         = Cvar_Get("gl_hdr_scene_format", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);

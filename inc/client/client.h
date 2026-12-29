@@ -301,6 +301,7 @@ void Con_SetChatMessageId(uint64_t id);
 int  Con_GetVisibleChatIds(uint64_t *out, int capacity, int *omitted);
 bool Con_TranslatorAllowed(void);
 void Con_MouseEvent(int x, int y);
+void CL_MouseEvent(int x, int y);   // cursor moved: feeds the menu and every overlay
 bool Con_CategoriesKeyEvent(int key, bool down);
 bool Con_InteractionKey(int key, bool down);
 int  Con_GetLineWidth(void);

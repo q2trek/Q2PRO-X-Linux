@@ -4,6 +4,11 @@
 #define MENU_SOURCE "../src/client/ui/menu.c"
 #endif
 #include "../src/client/menu_colors.h"
+#if !USE_AVCODEC
+#include "client/sound/sound.h"
+#undef CL_StartupIntro_IsActive
+bool CL_StartupIntro_IsActive(void);
+#endif
 #include MENU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>

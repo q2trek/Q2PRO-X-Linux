@@ -150,6 +150,14 @@ bool IF_KeyEvent(inputField_t *field, int key)
     }
 
     if (key == 'c' && Key_IsDown(K_CTRL)) {
+#ifndef _WIN32
+        if (Key_TextEventsActive() && vid && vid->set_clipboard_data) {
+            char utf8[3 * sizeof(field->text)];
+            Q2PROX_Cp1251ToUtf8(field->text, utf8, sizeof(utf8));
+            vid->set_clipboard_data(utf8);
+            return true;
+        }
+#endif
         if (vid && vid->set_clipboard_data)
             vid->set_clipboard_data(field->text);
         return true;

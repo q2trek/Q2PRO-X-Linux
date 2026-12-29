@@ -206,6 +206,10 @@ void Cmd_AliasSet(const char *name, const char *cmd);
 void Cmd_AliasRemove(const char *name);
 
 void Cmd_Command_g(genctx_t *ctx);
+#if USE_CLIENT
+bool Cmd_ActionHidden(const char *text);
+void Cmd_PrintUnavailable(const char *name);
+#endif
 void Cmd_Alias_g(genctx_t *ctx);
 void Cmd_Macro_g(genctx_t *ctx);
 void Cmd_Config_g(genctx_t *ctx);

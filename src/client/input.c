@@ -36,6 +36,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "laghax.h"
 #include "opentdm_team_hud.h"
 #include "perf_budget_hud.h"
+#include "console_translate_overlay.h"
+#include "scr_oled.h"
 
 static cvar_t    *cl_nodelta;
 static cvar_t    *cl_maxpackets;
@@ -257,6 +259,45 @@ IN_Activate
 bool IN_GrabWanted(void)
 {
     return IN_GetCurrentGrab();
+}
+
+#ifndef _WIN32
+// Fullscreen shows one pointer: the menu and the mod menu paint their own while
+// nothing covers them, every other layer that frees the mouse needs the system one.
+bool IN_NeedSystemPointer(void)
+{
+    return !IN_GetCurrentGrab() && !ModUI_Interactive() && !SCR_OledCursorSuppressed() &&
+           ((cls.key_dest & (KEY_MENU | KEY_CONSOLE)) != KEY_MENU || Key_ConsoleCovered());
+}
+#endif
+
+/* Absolute cursor position in window pixels, from every platform's video
+ * driver.  There is no overlay registry: each participant is routed here
+ * explicitly, or its cursor silently stops tracking and its clicks land at a
+ * stale position (an overlay then sees a "click outside" and closes). */
+void CL_MouseEvent(int x, int y)
+{
+    UI_MouseEvent(x, y);
+    MH_MouseEvent(x, y);
+    ModUI_MouseEvent(x, y);
+    SB_MouseEvent(x, y);
+    CB_MouseEvent(x, y);
+    CTO_MouseEvent(x, y);
+#if !USE_UI  // UI_MouseEvent already delivers to an open console
+    Con_MouseEvent(x, y);
+#endif
+    DB_MouseEvent(x, y);
+    GS_MouseEvent(x, y);
+    DP_MouseEvent(x, y);
+    OnlineMusic_OverlayMouseEvent(x, y);
+    LH_HudMouseEvent(x, y);
+    OTH_HudMouseEvent(x, y);
+    DP_StripHudMouseEvent(x, y);
+    PBH_HudMouseEvent(x, y);
+    CL_NetworkGod_HudMouseEvent(x, y);
+    CL_NetworkGod_OverlayMouseEvent(x, y);
+    CL_AvfxSurfaceDrawing_MouseEvent(x, y);
+    CL_AvfxSurfaceVolumes_MouseEvent(x, y);
 }
 
 void IN_Activate(void)

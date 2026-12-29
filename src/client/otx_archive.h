@@ -78,3 +78,12 @@ bool OTX_ZipExtract(const char *zip_path, const char *dest_dir,
                     const otx_zip_limits_t *limits,
                     otx_zip_entry_cb cb, void *ctx,
                     char *err, size_t errsize);
+
+#ifndef _WIN32
+#include <sys/types.h>
+
+// Open a single directory component. A nonzero mode also allows creation.
+int OTX_OpenDir(int parent, const char *name, mode_t mode);
+// Open the parent of a relative path, with the same creation policy.
+int OTX_OpenParent(int parent, char *path, mode_t mode, const char **name);
+#endif

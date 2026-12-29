@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "menu_colors.h"
 #include "client.h"
+#include "client/q2prox_feature.h"
 #include "console_translate_overlay.h"
 #include "console_chat_translate.h"
 #include "live_item_timers.h"
@@ -286,6 +287,13 @@ void Con_Popup(bool force)
     Key_SetDest(cls.key_dest | KEY_CONSOLE);
     Con_RunConsole();
 }
+
+#ifndef _WIN32
+bool Con_IsInteractive(void)
+{
+    return (cls.key_dest & KEY_CONSOLE) && con.mode != CON_POPUP;
+}
+#endif
 
 /*
 ================
@@ -2487,8 +2495,22 @@ void Key_Console(int key)
 {
     if (Key_IsDown(K_CTRL) && (key == 'c' || key == K_INS) && Con_CopySelection())
         return;
-    if (Con_SuggestionKey(key))
+#ifndef _WIN32
+    // An Enter held after inserting a suggestion must not run it on repeat.
+    static int insert_key;
+    if (key == insert_key) {
+        if (Key_IsDown(key) > 1)
+            return;
+        insert_key = 0;
+    }
+#endif
+    if (Con_SuggestionKey(key)) {
+#ifndef _WIN32
+        if (key == K_ENTER || key == K_KP_ENTER)
+            insert_key = key;
+#endif
         return;
+    }
     if (key == 'l' && Key_IsDown(K_CTRL)) {
         Con_Clear_f();
         return;

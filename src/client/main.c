@@ -28,10 +28,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "avfx_surface_drawing.h"
 #include "avfx_surface_volumes.h"
 #include "network_god.h"
+#include "client/q2prox_feature.h"
 #include "client/q2prox_modscan.h"
 #include "client/opentdm_x.h"
 #include "client/q2prox_legacy_migration.h"
 #include "client/q2prox_modcfg.h"
+#include "common/q2prox_cmd_catalog.h"
 #include "common/q2prox_session_only.h"
 #include "avfx.h"
 #include "lighting_preset.h"
@@ -6324,7 +6326,12 @@ static void q2prox_sessionfx_check_registry_(q2prox_cfgfx_state_t *state)
         q2prox_scopefx_check_(state, v && !(v->flags & CVAR_SESSION_ONLY) &&
                               (v->flags & CVAR_Q2PROXCFG_GLOBAL), hud_preferences[i]);
     }
-    q2prox_scopefx_check_(state, registered >= 150,
+    int minimum_registered = 150;
+#ifndef _WIN32
+    // Windows startup adds five input/video, two system and four OpenAL bridge diagnostics.
+    minimum_registered -= 11;
+#endif
+    q2prox_scopefx_check_(state, registered >= minimum_registered,
                           "release build registers the expected broad inventory");
     q2prox_scopefx_check_(state, flags_ok,
                           "every registered diagnostic is session-only and nonpersistent");
@@ -7664,6 +7671,39 @@ static void CL_SpDmStartCustomMap_f(void)
                     "map \"%s\"\n", mapname));
 }
 
+static void CL_FeatureInfo_f(void)
+{
+    if (Cmd_Argc() == 1) {
+        for (q2prox_feature_t f = 0; f < QFEAT_COUNT; f++) {
+            Com_Printf("%s: %s\n", Q2PROX_FeatureName(f),
+                       Q2PROX_FeatureAvailable(f) ? "available" : "unavailable");
+        }
+        return;
+    }
+
+    if (Cmd_Argc() != 2) {
+        Com_Printf("Usage: q2prox_feature_info [name]\n");
+        return;
+    }
+
+    const char *name = Cmd_Argv(1);
+    q2prox_feature_t feature;
+    q2prox_name_kind_t kind;
+
+    if (!Q2PROX_NameInfo(name, &feature, &kind)) {
+        Com_Printf("%s: no associated feature\n", name);
+        return;
+    }
+
+    static const char *const kind_names[] = {
+        [QNAME_COMMAND] = "command",
+        [QNAME_CVAR] = "cvar",
+        [QNAME_MENU] = "menu",
+    };
+    Com_Printf("%s: %s, %s: %s\n", name, kind_names[kind], Q2PROX_FeatureName(feature),
+               Q2PROX_FeatureAvailable(feature) ? "available" : "unavailable");
+}
+
 static const cmdreg_t c_client[] = {
     { "sp_dm_start_training", CL_SpDmStartCustomMap_f },
     { "cmd", CL_ForwardToServer_f },
@@ -7710,6 +7750,7 @@ static const cmdreg_t c_client[] = {
     { "weapprev", CL_WeapPrev_f },                /* Part 1: records switch intent before forwarding */
 
     { "q2prox_cfg_save", q2prox_cfg_save_f },
+    { "q2prox_feature_info", CL_FeatureInfo_f },
     { "q2prox_cfg_save_global", q2prox_cfg_save_global_f },
     { "q2prox_cfg_save_local", q2prox_cfg_save_local_f },
     { "q2prox_cfg_save_demo_visual", q2prox_cfg_save_demo_visual_f },
@@ -8271,6 +8312,10 @@ void CL_Activate(active_t active)
     if (cls.active != active) {
         Com_DDPrintf("%s: %u\n", __func__, active);
         cls.active = active;
+#ifndef _WIN32
+        if (active != ACT_ACTIVATED)
+            SB_WatchFocusLost();
+#endif
         cls.disable_screen = 0;
         Key_ClearStates();
         IN_Activate();
@@ -8947,7 +8992,9 @@ unsigned CL_Frame(unsigned msec)
 #endif
     main_extra += msec;
     cls.realtime += msec;
+#ifdef _WIN32
     SB_WatchFrame();
+#endif
 
     /* Q2PRO-X 1.5 Network God — local stall evidence.  A long client frame is
      * exact local evidence and must suppress network blame for the receive
@@ -8970,6 +9017,9 @@ unsigned CL_Frame(unsigned msec)
     cl_hs_cfg_writes = 0;
     cl_hs_begin_();
     CL_ProcessEvents();
+#ifndef _WIN32
+    SB_WatchFrame();    // after a focus loss in this frame has been seen
+#endif
     CL_ConnectResolveFrame();
     cl_hs_end_(CL_HS_NET);
     /* Demo Library: publish a finished generation, retire the previous
@@ -9417,6 +9467,8 @@ void CL_Init(void)
         return;
     }
 
+    Q2PX_CmdCatalog_SetHiddenFilter(Q2PROX_NameHidden);
+
     // all archived variables will now be loaded
 
     // start with full screen console
@@ -9542,6 +9594,7 @@ void CL_Shutdown(void)
         return;
     }
 
+    Cmd_RemoveCommand("q2prox_feature_info");
     CL_GTV_Shutdown();
 
     FragFeed_Shutdown();

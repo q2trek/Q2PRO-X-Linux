@@ -13,11 +13,12 @@ will pass cl_music_online_volume to raw_samples; it never rewrites s_volume.
 */
 
 #include "client.h"
+#include "client/q2prox_feature.h"
 #include "online_music.h"
 #include "server/server.h"   // MVD_IsDemoPlaying / MVD_IsDemoPaused (macros=false w/o MVD)
 
 #if USE_CURL
-#include <curl/curl.h>
+#include "client/curl_protocols.h"
 #endif
 
 // ---- cvars (TZ §5) -------------------------------------------------------
@@ -91,7 +92,7 @@ const online_music_track_t *OnlineMusic_CurrentTrack(void)
 
 void OnlineMusic_PlayTrack(const online_music_track_t *t)
 {
-    if (!t || !t->stream_url[0])
+    if (!Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK) || !t || !t->stream_url[0])
         return;
     om_current = *t;
     if (OnlineMusic_StreamStart(om_current.stream_url))
@@ -181,6 +182,12 @@ char *OnlineMusic_HttpGetText(const char *url, size_t max_bytes, int *out_len)
     CURL *curl = curl_easy_init();
     if (!curl)
         return NULL;
+    CURLcode rc = CL_CurlSetHttpProtocols(curl, true);
+    if (rc != CURLE_OK) {
+        Com_Printf("[online_music] cannot restrict HTTP protocols: %s\n", curl_easy_strerror(rc));
+        curl_easy_cleanup(curl);
+        return NULL;
+    }
     om_dlbuf_t b = { 0 };
     b.max = max_bytes;
     long connect_to = cl_music_online_connect_timeout_sec ? cl_music_online_connect_timeout_sec->integer : 5;
@@ -188,8 +195,6 @@ char *OnlineMusic_HttpGetText(const char *url, size_t max_bytes, int *out_len)
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_to);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, total_to);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
@@ -273,6 +278,12 @@ bool OnlineMusic_HttpProbeRange(const char *url, int *out_status,
     CURL *curl = curl_easy_init();
     if (!curl)
         return false;
+    CURLcode rc = CL_CurlSetHttpProtocols(curl, true);
+    if (rc != CURLE_OK) {
+        Com_Printf("[online_music] range probe cannot restrict HTTP protocols: %s\n", curl_easy_strerror(rc));
+        curl_easy_cleanup(curl);
+        return false;
+    }
     om_range_hdr_t hdr;
     hdr.range[0] = 0;
     long connect_to = cl_music_online_connect_timeout_sec ? cl_music_online_connect_timeout_sec->integer : 5;
@@ -281,8 +292,6 @@ bool OnlineMusic_HttpProbeRange(const char *url, int *out_status,
     curl_easy_setopt(curl, CURLOPT_RANGE, "0-127");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_to);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, total_to);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
@@ -709,12 +718,14 @@ void OnlineMusic_Init(void)
     // M1 streaming playback commands (play a resolved track / pause / stop /
     // volume).  next/prev/results/lucky/overlay land in M2 (need result lists
     // + overlay), so they are NOT registered here — no user-facing no-ops.
-    Cmd_AddCommand("music_online_play", OnlineMusic_Play_f);
-    Cmd_AddCommand("music_online_pause", OnlineMusic_Pause_f);
-    Cmd_AddCommand("music_online_stop", OnlineMusic_Stop_f);
-    Cmd_AddCommand("music_online_volume", OnlineMusic_Volume_f);
-    Cmd_AddCommand("music_online_queue_mode", OnlineMusic_QueueMode_f);  // TZ §6
-    Cmd_AddCommand("music_online_end_mode", OnlineMusic_EndMode_f);      // TZ §6
+    if (Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK)) {
+        Cmd_AddCommand("music_online_play", OnlineMusic_Play_f);
+        Cmd_AddCommand("music_online_pause", OnlineMusic_Pause_f);
+        Cmd_AddCommand("music_online_stop", OnlineMusic_Stop_f);
+        Cmd_AddCommand("music_online_volume", OnlineMusic_Volume_f);
+        Cmd_AddCommand("music_online_queue_mode", OnlineMusic_QueueMode_f);
+        Cmd_AddCommand("music_online_end_mode", OnlineMusic_EndMode_f);
+    }
 }
 
 void OnlineMusic_Shutdown(void)

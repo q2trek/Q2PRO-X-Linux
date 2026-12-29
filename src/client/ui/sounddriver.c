@@ -13,6 +13,7 @@ helper) and applied with one sound restart.
 */
 
 #include "ui.h"
+#include "client/q2prox_feature.h"
 #include "../sound/qal.h"
 #include "../sound/qal_bridge.h"
 #include "system/system.h"
@@ -47,11 +48,6 @@ static const char *kind_ru(qal_kind_t k)
     }
 }
 
-static int provider(void)
-{
-    return Q_clip(Cvar_VariableInteger("al_provider"), 0, 3);
-}
-
 static void set_line(int i, const char *en, const char *ru)
 {
     menuSeparator_t *s = m_sd.status[i];
@@ -74,7 +70,7 @@ static void set_line(int i, const char *en, const char *ru)
 static void update_status(void)
 {
     char en[512], ru[512];
-    int p = provider();
+    int p = QAL_EffectiveProvider();
     const qal_active_t *a = QAL_Active();
     const qal_selection_t *sel = QAL_Selection();
 
@@ -103,25 +99,27 @@ static void update_status(void)
     }
     set_line(2, en, ru);
 
-    if (p == 3 || strcmp(QALB_StateName(), "off")) {
-        Q_snprintf(en, sizeof(en), "32-bit helper: %s", QALB_StateName());
-        Q_snprintf(ru, sizeof(ru), "32-битный помощник: %s",
-                   !strcmp(QALB_StateName(), "running") ? "работает" :
-                   !strcmp(QALB_StateName(), "off") ? "выключен" :
-                   !strcmp(QALB_StateName(), "failed") ? "сбой" :
-                   !strcmp(QALB_StateName(), "ready") ? "готов" : "запускается");
-    } else {
-        Q_strlcpy(en, "32-bit helper: not used", sizeof(en));
-        Q_strlcpy(ru, "32-битный помощник: не используется", sizeof(ru));
+    if (m_sd.status[3]) {
+        const char *state = QALB_StateName();
+        if (p == 3 || strcmp(state, "off")) {
+            Q_snprintf(en, sizeof(en), "32-bit helper: %s", state);
+            Q_snprintf(ru, sizeof(ru), "32-битный помощник: %s",
+                       !strcmp(state, "running") ? "работает" :
+                       !strcmp(state, "off") ? "выключен" :
+                       !strcmp(state, "failed") ? "сбой" :
+                       !strcmp(state, "ready") ? "готов" : "запускается");
+        } else {
+            Q_strlcpy(en, "32-bit helper: not used", sizeof(en));
+            Q_strlcpy(ru, "32-битный помощник: не используется", sizeof(ru));
+        }
+        set_line(3, en, ru);
     }
-    set_line(3, en, ru);
 
     /* HF1 round 7: a driver choice applies by itself (one sound restart, after
      * a map load when one is running); this line only says where it stands.
      * HF1 round 8 (Codex r10 review P1): read from what actually runs, so a
      * failed start - first of the session or after an earlier good one - says
      * so instead of "Selection applied". */
-    int want = provider();
     if (Cvar_VariableInteger("s_enable") < 2) {
         Q_strlcpy(en, "Sound engine is not OpenAL: the driver applies when OpenAL is selected", sizeof(en));
         Q_strlcpy(ru, "Звуковой движок не OpenAL: драйвер применится, когда будет выбран OpenAL", sizeof(ru));
@@ -131,7 +129,7 @@ static void update_status(void)
     } else if (a->kind == QAL_KIND_NONE) {
         Q_strlcpy(en, "The selected driver did not start (reason in the console)", sizeof(en));
         Q_strlcpy(ru, "Выбранный драйвер не запустился (причина - в консоли)", sizeof(ru));
-    } else if (sel->fallback_from_bridge && want == 3) {
+    } else if (sel->fallback_from_bridge && p == 3) {
         Q_strlcpy(en, "32-bit sound failed: 64-bit sound is used this session", sizeof(en));
         Q_strlcpy(ru, "32-битный звук не запустился: в этом сеансе 64-битный звук", sizeof(ru));
     } else if (sel->fallback_from_bridge || !QAL_RunningMatchesChoice()) {
@@ -191,7 +189,7 @@ static menuSound_t device_activate(menuCommon_t *self)
     menuAction_t *a = (menuAction_t *)self;
     const char *raw = a->cmd ? a->cmd : "";
     const char *value = !strcmp(raw, SD_DEFAULT) ? "" : raw;
-    Cvar_Set(provider() == 3 ? "al_bridge_device" : "al_device", value);
+    Cvar_Set(QAL_EffectiveProvider() == 3 ? "al_bridge_device" : "al_device", value);
     Cbuf_AddText(&cmd_buffer, "snd_restart\n");
     m_sd.rebuild = true;
     return QMS_IN;
@@ -264,13 +262,15 @@ static void clear_items(void)
 static void build(void)
 {
     clear_items();
-    int p = provider();
+    int p = QAL_EffectiveProvider();
     bool bridge = p == 3;
+    bool bridge_available = Q2PROX_FeatureAvailable(QFEAT_WINDOWS_ONLY);
     const qal_active_t *a = QAL_Active();
 
     add_separator("Current state", "Текущее состояние", true, NULL);
     for (int i = 0; i < SD_STATUS_LINES; i++)
-        add_separator("", "", false, &m_sd.status[i]);
+        if (bridge_available || (i != 3 && i != 5))
+            add_separator("", "", false, &m_sd.status[i]);
     update_status();
 
     add_separator("Output device", "Устройство вывода", true, NULL);
@@ -327,14 +327,16 @@ static void build(void)
                    "Сбросить последний сбой 32-битного звука и запустить помощник заново.",
                    "al_bridge_retry", command_activate, false);
     }
-    add_action("32-bit audio settings...", "Настройки 32-битного звука...",
-               "Fallback, timing and diagnostics of the 32-bit helper.",
-               "Резерв, тайминги и диагностика 32-битного помощника.",
-               "pushmenu q2prox_sound_bridge", command_activate, false);
-    add_action("Save sound report", "Сохранить отчёт о звуке",
-               "Write the running driver, device, capabilities and statistics to a new text file (path in the console).",
-               "Записать работающий драйвер, устройство, возможности и статистику в новый текстовый файл (путь в консоли).",
-               "snd_report", command_activate, false);
+    if (bridge_available) {
+        add_action("32-bit audio settings...", "Настройки 32-битного звука...",
+                   "Fallback, timing and diagnostics of the 32-bit helper.",
+                   "Резерв, тайминги и диагностика 32-битного помощника.",
+                   "pushmenu q2prox_sound_bridge", command_activate, false);
+        add_action("Save sound report", "Сохранить отчёт о звуке",
+                   "Write the running driver, device, capabilities and statistics to a new text file (path in the console).",
+                   "Записать работающий драйвер, устройство, возможности и статистику в новый текстовый файл (путь в консоли).",
+                   "snd_report", command_activate, false);
+    }
 
     m_sd.built_provider = p;
     m_sd.rebuild = false;
@@ -355,8 +357,9 @@ static void SoundDriver_Draw(menuFrameWork_t *self)
     if (now - m_sd.refreshed_at > 500) {
         /* Structure changes (another driver family, a device list that just
          * arrived) rebuild the page; otherwise only the status text moves. */
-        bool list_now = provider() == 3 && QALB_DeviceList() != NULL;
-        if (m_sd.rebuild || m_sd.built_provider != provider() || list_now != m_sd.built_bridge_list) {
+        int p = QAL_EffectiveProvider();
+        bool list_now = p == 3 && QALB_DeviceList() != NULL;
+        if (m_sd.rebuild || m_sd.built_provider != p || list_now != m_sd.built_bridge_list) {
             build();
             Menu_Init(&m_sd.menu);
         } else {

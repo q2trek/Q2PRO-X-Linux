@@ -1137,7 +1137,7 @@ void S_Init(void)
         QALB_Stop();    // the software engine never keeps the 32-bit helper
 
     if (s_started == SS_NOT && s_enable->integer >= SS_OAL) {
-        s_driver_attempted = Q_clip(Cvar_VariableInteger("al_provider"), 0, 3);
+        s_driver_attempted = QAL_EffectiveProvider();
         if (snd_openal.init()) {
             s_started = SS_OAL;
             s_api = &snd_openal;
@@ -3220,7 +3220,7 @@ void S_Update(void)
      * restart, never in the middle of a map load or registration. */
     if (s_driver_restart_wanted && cls.state != ca_loading && !s_registering) {
         s_driver_restart_wanted = false;
-        int want = Q_clip(Cvar_VariableInteger("al_provider"), 0, 3);
+        int want = QAL_EffectiveProvider();
         if (S_DriverChoiceNeedsRestart(want)) {
             Com_Printf("Sound: OpenAL driver changed to %s: restarting sound.\n", QAL_ProviderName(want));
             CL_RestartSound();

@@ -14,8 +14,7 @@
 #include "refresh/q2prox_bsp_tess.h"
 #include "common/files.h"
 #include "world_style.h"
-#include <libavutil/sha.h>
-#include <libavutil/mem.h>
+#include "common/q2prox_config_ownership.h"
 
 /* Pass-local material sampler units (Codex §5): TMU 3 albedo/mask array, TMU 4
  * normal/height/roughness array, TMU 5 metadata 2D. 3/4 alias mesh-only skeletal
@@ -1073,16 +1072,9 @@ static const uint8_t *surfmat_validate_family_(const surfmat_family_desc_t *d, v
         if (payload_bytes != payload)                          why = "asset payload_bytes";
         else if (!reserved_ok)                                 why = "asset reserved";
         else {
-            struct AVSHA *sha = av_sha_alloc();
-            if (!sha)                                          why = "sha alloc";
-            else {
-                uint8_t digest[32];
-                av_sha_init(sha, 256);
-                av_sha_update(sha, b + Q2SM_HEADER, (unsigned)payload);
-                av_sha_final(sha, digest);
-                av_free(sha);
-                if (memcmp(digest, b + 52, 32))                why = "asset payload hash";
-            }
+            uint8_t digest[32];
+            Q2PROX_CfgSha256Raw(b + Q2SM_HEADER, (size_t)payload, digest);
+            if (memcmp(digest, b + 52, 32))                    why = "asset payload hash";
         }
     }
     if (why) {

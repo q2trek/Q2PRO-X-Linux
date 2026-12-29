@@ -2060,9 +2060,20 @@ static void dli_collect_roots(dli_job_t *job)
         /* Store an absolute, normalized root: `sys_basedir` is often "."
          * and a relative root makes every diagnostic ambiguous. */
         char abs[MAX_OSPATH];
+#ifdef _WIN32
         if (!_fullpath(abs, cand[i], sizeof(abs)))
             Q_strlcpy(abs, cand[i], sizeof(abs));
         FS_ReplaceSeparators(abs, '/');
+#else
+        char *real = realpath(cand[i], NULL);   // realpath() into a MAX_OSPATH buffer could overflow
+        size_t len = Q_strlcpy(abs, real ? real : cand[i], sizeof(abs));
+        free(real);
+        if (len >= sizeof(abs)) {
+            Com_WPrintf("Demo Library: skipping root longer than %zu bytes: %s\n",
+                        sizeof(abs) - 1, cand[i]);
+            continue;
+        }
+#endif
         Q_strlcpy(job->roots[job->num_roots].os_path, abs, MAX_OSPATH);
         job->roots[job->num_roots].home = (i == 1);
         job->num_roots++;

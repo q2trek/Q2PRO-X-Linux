@@ -36,7 +36,7 @@ if a.before:
 exe = a.out / 'menu_background_alpha.exe'
 subprocess.run([tokens[0], *opts, '-flto', '-I'+str(ROOT / 'src/client/ui'), '-ffunction-sections',
                 '-fdata-sections', str(ROOT / 'tests/test_menu_background_alpha.c'), str(ui),
-                '-Wl,--gc-sections', '-o', str(exe)], cwd=entry['directory'], check=True)
+                '-Wl,--gc-sections', '-lm', '-o', str(exe)], cwd=entry['directory'], check=True)
 result = subprocess.run([str(exe)], capture_output=True, text=True)
 print(result.stdout + result.stderr)
 if a.before:

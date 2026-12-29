@@ -1,5 +1,6 @@
 /* HF3: bounded, paged pickers; default menus are never rewritten. */
 #include "ui.h"
+#include "client/q2prox_feature.h"
 #include "menu_font.h"
 #include "menu_font_native.h"
 #include "../menu_colors.h"
@@ -219,6 +220,9 @@ static void free_picker(menuFrameWork_t *m)
 }
 void M_Menu_FontPickers(void)
 {
+    if (!Q2PROX_FeatureAvailable(QFEAT_NATIVE_FONTS))
+        return;
+
     static const char *targets[] = {"menu", "console", "browser", "hud",
         "modui_opentdm_score", "modui_opentdm_hud",
         "modui_opentdm_x_score", "modui_opentdm_x_hud",

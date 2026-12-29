@@ -38,10 +38,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/common.h"
 #include "common/files.h"
+#include "client/q2prox_feature.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 #include <AL/alc.h>
@@ -438,8 +441,22 @@ static void qal_describe_module(void *mod)
     }
 }
 #else
+static char qal_managed_config[MAX_OSPATH];
+
 static void *qal_load(const char *path, char *err, size_t errlen)
 {
+    const char *config = getenv("ALSOFT_CONF");
+    /* OpenAL Soft reads ALSOFT_CONF after its default files, at provider load. */
+    if (!config || !*config) {
+        char path_buf[MAX_OSPATH];
+        if (QAL_BinauralConfigPath(path_buf, sizeof(path_buf))) {
+            if (setenv("ALSOFT_CONF", path_buf, 1) < 0)
+                Com_WPrintf("OpenAL: couldn't set ALSOFT_CONF: %s\n", strerror(errno));
+            else
+                Q_strlcpy(qal_managed_config, path_buf, sizeof(qal_managed_config));
+        }
+    }
+
     void *mod = NULL;
     Sys_LoadLibrary(path, NULL, &mod);
     if (!mod)
@@ -471,6 +488,12 @@ static void qal_describe_module(void *mod)
 }
 #endif
 
+bool QAL_BinauralConfigPath(char *path, size_t size)
+{
+    const char *root = sys_homedir && *sys_homedir->string ? sys_homedir->string : sys_basedir->string;
+    return Q_concat(path, size, root, "/alsoft.ini") < size;
+}
+
 #ifdef _WIN32
 static bool qal_config_file_info(const char *path, BY_HANDLE_FILE_INFORMATION *info)
 {
@@ -498,14 +521,18 @@ static WCHAR qal_owned_config[MAX_OSPATH];
 static void qal_select_profile_config(void)
 {
     WCHAR current[MAX_OSPATH];
+    SetLastError(ERROR_SUCCESS);
     DWORD n = GetEnvironmentVariableW(L"ALSOFT_CONF", current, q_countof(current));
+    DWORD error = GetLastError();
+    if (!n && error != ERROR_SUCCESS && error != ERROR_ENVVAR_NOT_FOUND)
+        return;
     if (n && (n >= q_countof(current) || !*qal_owned_config || wcscmp(current, qal_owned_config)))
         return;
     if (!sys_homedir || !*sys_homedir->string)
         return;
     char path[MAX_OSPATH];
     WCHAR wide[MAX_OSPATH], full[MAX_OSPATH];
-    if (Q_concat(path, sizeof(path), sys_homedir->string, "/alsoft.ini") >= sizeof(path) ||
+    if (!QAL_BinauralConfigPath(path, sizeof(path)) ||
         !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, q_countof(wide)))
         return;
     DWORD len = GetFullPathNameW(wide, q_countof(full), full, NULL);
@@ -516,11 +543,11 @@ static void qal_select_profile_config(void)
 qal_config_match_t QAL_CompareUserConfig(const char *path)
 {
     char config[MAX_OSPATH];
-    SetLastError(ERROR_SUCCESS);
     WCHAR current[MAX_OSPATH];
     DWORD wc = GetEnvironmentVariableW(L"ALSOFT_CONF", current, q_countof(current));
     if (*qal_owned_config && wc && wc < q_countof(current) && !wcscmp(current, qal_owned_config))
         return QAL_CONFIG_DISTINCT;
+    SetLastError(ERROR_SUCCESS);
     DWORD len = GetEnvironmentVariableA("ALSOFT_CONF", config, sizeof(config));
     if (!len) {
         DWORD error = GetLastError();
@@ -552,6 +579,20 @@ qal_config_match_t QAL_CompareUserConfig(const char *path)
     if (target.dwVolumeSerialNumber == user.dwVolumeSerialNumber
         && target.nFileIndexHigh == user.nFileIndexHigh
         && target.nFileIndexLow == user.nFileIndexLow)
+        return QAL_CONFIG_SAME;
+    return QAL_CONFIG_DISTINCT;
+}
+#else
+qal_config_match_t QAL_CompareUserConfig(const char *path)
+{
+    const char *config = getenv("ALSOFT_CONF");
+    if (!config || !*config || !strcmp(config, qal_managed_config))
+        return QAL_CONFIG_DISTINCT;
+    if (!strcmp(path, config))
+        return QAL_CONFIG_SAME;
+    struct stat target, user;
+    if (!stat(path, &target) && !stat(config, &user)
+        && target.st_dev == user.st_dev && target.st_ino == user.st_ino)
         return QAL_CONFIG_SAME;
     return QAL_CONFIG_DISTINCT;
 }
@@ -595,17 +636,24 @@ static void al_bridge_on_changed(cvar_t *self)
     Cvar_SetByVar(self, Cvar_ClampInteger(al_provider, 0, 3) == 3 ? "1" : "0", FROM_CODE);
 }
 
+int QAL_EffectiveProvider(void)
+{
+    if (!Q2PROX_FeatureAvailable(QFEAT_WINDOWS_ONLY))
+        return 0;
+    return Q_clip(Cvar_VariableInteger("al_provider"), 0, 3);
+}
+
 void QAL_RegisterCvars(void)
 {
     /* Registered from S_Init before any early return, so the menu and the
      * global config see the final flags even while sound is off. */
     al_provider = Cvar_Get("al_provider", "0", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
-    al_provider->changed = al_provider_changed;
-    {
+    al_bridge_on = Cvar_Get("al_bridge_on", "0", CVAR_SESSION_ONLY);
+    if (Q2PROX_FeatureAvailable(QFEAT_WINDOWS_ONLY)) {
+        al_provider->changed = al_provider_changed;
         int v = Cvar_ClampInteger(al_provider, 0, 3);
         if (qal_last_64bit_provider < 0)
             qal_last_64bit_provider = v != 3 ? v : 0;
-        al_bridge_on = Cvar_Get("al_bridge_on", "0", CVAR_SESSION_ONLY);
         al_bridge_on->changed = al_bridge_on_changed;
         Cvar_SetByVar(al_bridge_on, v == 3 ? "1" : "0", FROM_CODE);
     }
@@ -1235,7 +1283,7 @@ int QAL_Init(qal_accept_t accept)
     memset(&qal_active, 0, sizeof(qal_active));
     memset(&qal_sel, 0, sizeof(qal_sel));
 
-    provider = Cvar_ClampInteger(al_provider, 0, 3);
+    provider = QAL_EffectiveProvider();
     qal_sel.provider = provider;
     qal_last_result = QAL_RESULT_FAIL;
 
@@ -1308,7 +1356,7 @@ int QAL_Init(qal_accept_t accept)
         qal_describe_module(handle);
         if (!qal_active.module_path[0])
             Q_strlcpy(qal_active.module_path, c->path, sizeof(qal_active.module_path));
-        qal_applied_provider = Cvar_ClampInteger(al_provider, 0, 3);
+        qal_applied_provider = qal_sel.provider;
         Q_strlcpy(qal_applied_device, al_device->string, sizeof(qal_applied_device));
 
         al_hrtf->flags |= qal_hrtf_ext ? CVAR_SOUND : 0;
@@ -1338,7 +1386,7 @@ bool QAL_RequestIsExplicit(void)
 {
     /* Values 1..3 are an explicit request; a failed start must not rewrite the
      * saved engine choice (HF1 D2).  Auto keeps the 1.6 Final behaviour. */
-    return al_provider && Cvar_ClampInteger(al_provider, 0, 3) != 0;
+    return QAL_EffectiveProvider() != 0;
 }
 
 void QAL_LatchBridgeFailure(const char *reason)
@@ -1379,7 +1427,7 @@ bool QAL_RunningMatchesChoice(void)
 {
     if (!al_provider || !al_device || qal_active.kind == QAL_KIND_NONE || qal_applied_provider < 0)
         return false;
-    int want = Cvar_ClampInteger(al_provider, 0, 3);
+    int want = QAL_EffectiveProvider();
     if (want != qal_applied_provider)
         return false;
     if (want == 3)

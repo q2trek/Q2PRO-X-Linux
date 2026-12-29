@@ -2174,6 +2174,7 @@ static void ng_build_recommendations(const network_god_snapshot_t *s)
     card_end();
 }
 
+#if !defined(__linux__)
 static void ng_host_source_text(uint32_t mask, bool ru, char *out, size_t size)
 {
     bool any = false;
@@ -2197,6 +2198,8 @@ static void ng_host_source_text(uint32_t mask, bool ru, char *out, size_t size)
         Q_strlcpy(out, ru ? "не определён безопасно" : "not safely identified",
                   size);
 }
+
+#endif
 
 static const char *ng_host_traffic_state_text(ng_traffic_state_t state, bool ru)
 {
@@ -2223,6 +2226,7 @@ static const char *ng_host_traffic_load_text(ng_traffic_load_t load, bool ru)
     return ru ? "нет данных" : "no data";
 }
 
+#if !defined(__linux__)
 static const char *ng_host_scan_status_text(ng_host_scan_status_t status,
                                             bool ru)
 {
@@ -2238,6 +2242,8 @@ static const char *ng_host_scan_status_text(ng_host_scan_status_t status,
     }
     return ru ? "неизвестно" : "unknown";
 }
+
+#endif
 
 static const char *ng_host_impact_text(ng_traffic_impact_t impact, bool ru)
 {
@@ -2285,7 +2291,12 @@ static void ng_build_traffic_alert(const network_god_snapshot_t *s)
     if (load < NG_TRAFFIC_LOAD_YELLOW)
         return;
     color = ng_traffic_load_color(load);
+#if defined(__linux__)
+    card_begin(ru ? "ФОНОВАЯ НАГРУЗКА ИНТЕРФЕЙСА МАРШРУТА"
+                  : "ROUTE INTERFACE BACKGROUND LOAD", color);
+#else
     card_begin(ru ? "ФОНОВАЯ НАГРУЗКА СЕТИ" : "BACKGROUND NETWORK LOAD", color);
+#endif
     card_kv(ru ? "Уровень" : "Level", h_hostnet(), color, "%s",
             ng_host_traffic_load_text(load, ru));
     card_kv(ru ? "Загрузка / отдача" : "Receive / transmit", h_hostnet(),
@@ -2302,11 +2313,14 @@ static void ng_build_traffic_alert(const network_god_snapshot_t *s)
             ? "Порог уже превышен. Network God проверяет, является ли нагрузка устойчивой, чтобы не тревожить из-за короткого всплеска."
             : "The threshold is exceeded. Network God is checking persistence so a short burst does not trigger a false alarm.");
     } else {
+#if !defined(__linux__)
         char source[128];
 
+#endif
         card_par(color, ru
             ? "Подтверждена устойчивая высокая фоновая нагрузка. Она может повышать пинг, джиттер и потери пакетов."
             : "Sustained high background load is confirmed. It can increase ping, jitter and packet loss.");
+#if !defined(__linux__)
         if (!s->host_source_scan_enabled) {
             card_par(NG_C_WARN, ru
                 ? "Анализ приложений выключен. Включи его в меню «Фоновый трафик и приложения», чтобы искать возможный источник."
@@ -2344,6 +2358,7 @@ static void ng_build_traffic_alert(const network_god_snapshot_t *s)
             }
         } else
             card_par(NG_C_WARN, ng_host_scan_status_text(s->host_source_status, ru));
+#endif
 
         card_kv(ru ? "Влияние на игру" : "Measured game impact", h_hostnet(),
                 s->host_traffic_impact == NG_TRAFFIC_IMPACT_CORRELATED ? NG_C_BAD
@@ -2500,6 +2515,38 @@ static void ng_build_modules(const network_god_snapshot_t *s)
     /* MEASURED host facts (PO 2026-08-02): the local side stops being a
      * guess — link type and speed, the first hop, and how much OTHER
      * traffic this machine moves right now. */
+#if defined(__linux__)
+    card_begin(ru ? "ИНТЕРФЕЙС МАРШРУТА" : "ROUTE INTERFACE", NG_C_ACCENT);
+    card_caption_hint(h_hostnet());
+    const char *unavailable = ru ? "недоступно" : "unavailable";
+    card_kv(ru ? "Интерфейс маршрута" : "Route interface", h_hostnet(), NG_C_TEXT,
+            "%s", s->host_route.interface[0] ? s->host_route.interface : unavailable);
+    card_kv(ru ? "Тип интерфейса" : "Interface type", h_hostnet(), NG_C_TEXT,
+            "%s", s->host_route.kind[0] ? s->host_route.kind : unavailable);
+    card_kv(ru ? "Состояние интерфейса" : "Interface state", h_hostnet(), NG_C_TEXT,
+            "%s", !s->host_have_link ? unavailable :
+                s->host_link_up ? (ru ? "активен" : "up") : (ru ? "неактивен" : "down"));
+    card_kv(ru ? "Виртуальный интерфейс" : "Virtual interface", h_hostnet(), NG_C_TEXT,
+            "%s", !s->host_route.have_virtual ? unavailable :
+                s->host_game_route_virtual ? (ru ? "да" : "yes") : (ru ? "нет" : "no"));
+    if (s->host_have_link && s->host_link_mbps >= 0)
+        card_kv(ru ? "Скорость интерфейса" : "Interface speed", h_hostnet(), NG_C_TEXT,
+                ru ? "%d Мбит/с" : "%d Mbit/s", s->host_link_mbps);
+    else
+        card_kv(ru ? "Скорость интерфейса" : "Interface speed", h_hostnet(), NG_C_DIM,
+                "%s", unavailable);
+    card_kv(ru ? "Следующий узел" : "Next hop", h_hostnet(), NG_C_TEXT,
+            "%s", s->host_have_gateway ? s->host_route.gateway : unavailable);
+    if (s->host_have_gateway && s->host_gateway_rtt_ms >= 0)
+        card_kv(ru ? "До роутера" : "Gateway RTT", h_hostnet(), NG_C_TEXT,
+                ru ? "%d мс" : "%d ms", s->host_gateway_rtt_ms);
+    else
+        card_kv(ru ? "До роутера" : "Gateway RTT", h_hostnet(), NG_C_DIM,
+                "%s", unavailable);
+    if (!s->host_have_bytes)
+        card_kv(ru ? "Фоновый трафик" : "Background traffic",
+                h_hostnet(), NG_C_DIM, "%s", unavailable);
+#else
     card_begin(ru ? "ТВОЙ КОМПЬЮТЕР И ДОМАШНЯЯ СЕТЬ" : "YOUR PC AND HOME NETWORK",
                NG_C_ACCENT);
     card_caption_hint(h_hostnet());
@@ -2545,6 +2592,7 @@ static void ng_build_modules(const network_god_snapshot_t *s)
                     ? (ru ? "нет ответа" : "no answer")
                     : (ru ? "%d мс" : "%d ms"),
                 s->host_gateway_rtt_ms);
+#endif
     card_kv(ru ? "Постоянный контроль" : "Continuous monitor", h_hostnet(),
             s->host_traffic_monitor ? NG_C_GOOD : NG_C_DIM, "%s",
             s->host_traffic_monitor ? (ru ? "включён" : "on")
@@ -2565,6 +2613,12 @@ static void ng_build_modules(const network_god_snapshot_t *s)
                 s->host_traffic_rx_threshold / 1024u,
                 s->host_traffic_tx_threshold / 1024u);
         if (s->host_have_bytes) {
+#if defined(__linux__)
+            card_kv(ru ? "Фоновый трафик" : "Background traffic",
+                    h_hostnet(), NG_C_TEXT, ru ? "%u / %u КиБ/с" : "%u / %u KiB/s",
+                    s->host_other_rx_bytes_per_sec / 1024u,
+                    s->host_other_tx_bytes_per_sec / 1024u);
+#else
             card_kv(ru ? "Фоном: загрузка" : "Background receive", h_hostnet(),
                     (s->host_traffic_state == NG_TRAFFIC_RX ||
                      s->host_traffic_state == NG_TRAFFIC_BOTH) ? NG_C_WARN : NG_C_TEXT,
@@ -2575,7 +2629,9 @@ static void ng_build_modules(const network_god_snapshot_t *s)
                      s->host_traffic_state == NG_TRAFFIC_BOTH) ? NG_C_WARN : NG_C_TEXT,
                     ru ? "%u КиБ/с" : "%u KiB/s",
                     s->host_other_tx_bytes_per_sec / 1024u);
+#endif
         }
+#if !defined(__linux__)
         card_kv(ru ? "Анализ приложений" : "Application analysis", h_hostnet(),
                 s->host_source_scan_enabled ? NG_C_GOOD : NG_C_DIM, "%s",
                 s->host_source_scan_enabled ? (ru ? "включён" : "on")
@@ -2592,6 +2648,7 @@ static void ng_build_modules(const network_god_snapshot_t *s)
             card_kv(ru ? "Возможный источник" : "Possible source", h_hostnet(),
                     s->host_source_mask ? NG_C_WARN : NG_C_DIM, "%s", source);
         }
+#endif
         if (high)
             card_par(NG_C_WARN, ru
                 ? "Это устойчивый фон, а не короткий всплеск. Если одновременно выросли пинг, джиттер или потери — поставь найденную загрузку/отдачу на паузу и сравни следующие 20–30 секунд. Клиент ничего не закрывает сам."
@@ -2878,6 +2935,9 @@ void NG_Overlay_OpenTab(ng_tab_t tab)
     if ((unsigned)tab < NG_TAB_COUNT)
         ov.tab = tab;
     ov.open = true;
+#if defined(__linux__)
+    NG_RefreshHostLink();
+#endif
     ov.built_serial = 0;
     Cvar_SetInteger(NG_Cvar("cl_network_god_overlay"), 1, FROM_CODE);
     /* Re-evaluate the mouse grab NOW.  The grab chain in input.c already
@@ -2891,6 +2951,10 @@ void NG_Overlay_OpenTab(ng_tab_t tab)
 void CL_NetworkGod_OverlayToggle(void)
 {
     ov.open = !ov.open;
+#if defined(__linux__)
+    if (ov.open)
+        NG_RefreshHostLink();
+#endif
     ov.built_serial = 0;
     Cvar_SetInteger(NG_Cvar("cl_network_god_overlay"), ov.open ? 1 : 0, FROM_CODE);
     /* Opening releases the grab so the cursor appears over the overlay;
@@ -3001,6 +3065,7 @@ static bool ng_overlay_run_first_action(ng_row_act_t act)
     return false;
 }
 
+#if !defined(__linux__)
 static void ng_overlay_copy_report(void)
 {
     extern const vid_driver_t *vid;
@@ -3017,6 +3082,7 @@ static void ng_overlay_copy_report(void)
     vid->set_clipboard_data(buf);
     Z_Free(buf);
 }
+#endif
 
 void CL_NetworkGod_OverlayMouseEvent(int mx, int my)
 {
@@ -3047,6 +3113,10 @@ bool CL_NetworkGod_OverlayKeyEvent(int key, bool down)
         return true;
     case K_TAB:
         ov.tab = (ng_tab_t)((ov.tab + 1) % NG_TAB_COUNT);
+#if defined(__linux__)
+        if (ov.tab == NG_TAB_MODULES)
+            NG_RefreshHostLink();
+#endif
         ov.scroll = 0;
         ov.built_serial = 0;
         return true;
@@ -3107,6 +3177,10 @@ bool CL_NetworkGod_OverlayKeyEvent(int key, bool down)
             int col = (mx - ov.win_x - NG_OV_PAD) / (NG_OV_TAB_W * CONCHAR_WIDTH);
             if (col >= 0 && col < NG_TAB_COUNT) {
                 ov.tab = (ng_tab_t)col;
+#if defined(__linux__)
+                if (ov.tab == NG_TAB_MODULES)
+                    NG_RefreshHostLink();
+#endif
                 ov.scroll = 0;
                 ov.built_serial = 0;
             }
@@ -3137,7 +3211,11 @@ bool CL_NetworkGod_OverlayKeyEvent(int key, bool down)
     }
     default:
         if (key == 'c' && Key_IsDown(K_CTRL)) {
+#if defined(__linux__)
+            Cbuf_AddText(&cmd_buffer, "network_god_report_copy\n");
+#else
             ng_overlay_copy_report();
+#endif
             return true;
         }
         /* Governor shortcuts, only where the buttons themselves are. */

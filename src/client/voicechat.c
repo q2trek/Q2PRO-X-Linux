@@ -7,20 +7,35 @@
  * Capture:       OpenAL Soft ALC_EXT_CAPTURE (requires s_started == SS_OAL)
  */
 
-#define CURL_DISABLE_DEPRECATION
-
 #include "client.h"
+#include "client/curl_protocols.h"
+#include "client/q2prox_feature.h"
 #include "voicechat.h"
 #include "voicechat_lk.h"
 #include "sound/sound.h"
 #include "sound/qal.h"
 #include "system/pthread.h"
 #include <stdatomic.h>
-#include <curl/curl.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+
+#if !USE_VOICECHAT
+bool vc_lk_init(const vc_lk_callbacks_t *cb) { return false; }
+bool vc_lk_connect(const char *relay_url, const char *room, const char *token) { return false; }
+void vc_lk_disconnect(void) {}
+void vc_lk_frame(void) {}
+void vc_lk_publish_audio(const int16_t *pcm, int frames, int sample_rate) {}
+void vc_lk_set_mic_muted(bool muted) {}
+bool vc_lk_lifecycle_selftest(char *log, size_t log_size)
+{
+    Q_strlcpy(log, "voice chat is not built for this platform\n", log_size);
+    return false;
+}
+void vc_lk_shutdown(void) {}
+bool vc_lk_exit_handlers_unsafe(void) { return false; }
+#endif
 
 /* -------------------------------------------------------------------------
    Constants
@@ -95,6 +110,15 @@ static cvar_t *vc_deafen;
 static cvar_t *vc_display_name;
 static cvar_t *vc_mic_device;
 static cvar_t *vc_mic_device_list;  // CVAR_ROM, populated at init
+
+static bool vc_enabled(void)
+{
+    if (!Q2PROX_FeatureAvailable(QFEAT_VOICE))
+        return false;
+    // Sound starts before VC_Init, after the saved settings have been read.
+    const cvar_t *v = vc_enable ? vc_enable : Cvar_FindVar("vc_enable");
+    return v && v->integer;
+}
 
 // info_name is extern in client.h — no local declaration needed
 
@@ -562,6 +586,13 @@ static bool vc_http_prepare(const char *api_url, atomic_bool *cancelled,
         Q_strlcpy(out_error, "curl_easy_init failed", esz);
         return false;
     }
+    CURLcode protocol_result = CL_CurlSetHttpProtocols(curl, true);
+    if (protocol_result != CURLE_OK) {
+        snprintf(out_error, esz, "Could not restrict HTTP protocols: %s",
+                 curl_easy_strerror(protocol_result));
+        curl_easy_cleanup(curl);
+        return false;
+    }
 
     char post[768];
     if (manual_room && manual_room[0])
@@ -743,7 +774,7 @@ static bool vc_prepare_launch(vc_prepare_args_t *a)
 
 static void vc_start_join(void)
 {
-    if (s_state != VC_IDLE && s_state != VC_ERROR)
+    if (!vc_enabled() || (s_state != VC_IDLE && s_state != VC_ERROR))
         return;
 
     // Validate room mode
@@ -1160,6 +1191,11 @@ static void vc_lifecycle_fixture_f(void)
 
 static void vc_status_f(void)
 {
+    if (!Q2PROX_FeatureAvailable(QFEAT_VOICE)) {
+        Com_Printf("Voice chat was not built.\n");
+        return;
+    }
+
     Com_Printf("Voice status: %s\n", VC_GetStatusString());
     if (S_QualificationFixtures())
         Com_Printf("  HF1 counters: join starts %u, capture opens %u, unmutes %u\n",
@@ -1309,6 +1345,19 @@ static void vc_tick_capture(void)
    Public API
    ---------------------------------------------------------------------- */
 
+static const cmdreg_t vc_commands[] = {
+    { "voice_join", vc_join_f },
+    { "voice_leave", vc_leave_f },
+    { "voice_toggle", vc_toggle_f },
+    { "voice_reconnect", vc_reconnect_f },
+    { "+voiceptt", vc_ptt_down_f },
+    { "-voiceptt", vc_ptt_up_f },
+    { "voice_deafen_toggle", vc_deafen_toggle_f },
+    { "voice_mic_toggle", vc_mic_toggle_f },
+    { "voice_defaults", vc_defaults_f },
+    { NULL }
+};
+
 void VC_Init(void)
 {
     int global_flag = CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL;
@@ -1334,14 +1383,8 @@ void VC_Init(void)
     vc_mic_device_list = Cvar_Get("vc_mic_device_list", "\"(default)\"",           CVAR_ROM);
     vc_rebuild_mic_list();
 
-    Cmd_AddCommand("voice_join",          vc_join_f);
-    Cmd_AddCommand("voice_leave",         vc_leave_f);
-    Cmd_AddCommand("voice_toggle",        vc_toggle_f);
-    Cmd_AddCommand("voice_reconnect",     vc_reconnect_f);
-    Cmd_AddCommand("+voiceptt",           vc_ptt_down_f);
-    Cmd_AddCommand("-voiceptt",           vc_ptt_up_f);
-    Cmd_AddCommand("voice_deafen_toggle", vc_deafen_toggle_f);
-    Cmd_AddCommand("voice_mic_toggle",    vc_mic_toggle_f);
+    if (Q2PROX_FeatureAvailable(QFEAT_VOICE))
+        Cmd_Register(vc_commands);
     Cmd_AddCommand("voice_status",        vc_status_f);
     Cmd_AddCommand("voice_lifecycle_fixture", vc_lifecycle_fixture_f);
     /* HF1 (Fable review round 2, B1R): only in a process started with
@@ -1350,7 +1393,6 @@ void VC_Init(void)
         Cmd_AddCommand("voice_rx_fixture", vc_rx_fixture_f);
     Cmd_AddCommand("voice_mic_list",      vc_mic_list_f);
     Cmd_AddCommand("voice_mic_pick",      vc_mic_pick_f);
-    Cmd_AddCommand("voice_defaults",      vc_defaults_f);
 
     static const vc_lk_callbacks_t cbs = {
         .on_connected        = lk_on_connected,
@@ -1362,7 +1404,7 @@ void VC_Init(void)
     };
     vc_lk_init(&cbs);
 
-    s_state = vc_enable->integer ? VC_IDLE : VC_DISABLED;
+    s_state = vc_enabled() ? VC_IDLE : VC_DISABLED;
     Com_DPrintf("VC_Init: state = %s\n", vc_state_name(s_state));
 }
 
@@ -1374,20 +1416,13 @@ void VC_Shutdown(void)
     vc_cancel_prepare();
     vc_lk_shutdown();
 
-    Cmd_RemoveCommand("voice_join");
-    Cmd_RemoveCommand("voice_leave");
-    Cmd_RemoveCommand("voice_toggle");
-    Cmd_RemoveCommand("voice_reconnect");
-    Cmd_RemoveCommand("+voiceptt");
-    Cmd_RemoveCommand("-voiceptt");
-    Cmd_RemoveCommand("voice_deafen_toggle");
-    Cmd_RemoveCommand("voice_mic_toggle");
+    if (Q2PROX_FeatureAvailable(QFEAT_VOICE))
+        Cmd_Deregister(vc_commands);
     Cmd_RemoveCommand("voice_status");
     Cmd_RemoveCommand("voice_lifecycle_fixture");
     Cmd_RemoveCommand("voice_rx_fixture");
     Cmd_RemoveCommand("voice_mic_list");
     Cmd_RemoveCommand("voice_mic_pick");
-    Cmd_RemoveCommand("voice_defaults");
 
     s_state = VC_DISABLED;
 }
@@ -1399,7 +1434,7 @@ void VC_Frame(int msec)
     vc_rx_fixture_tick();   // HF1 qualification fixture; inert unless started
 
     // Master switch — transition DISABLED <-> IDLE on cvar change
-    if (!vc_enable->integer) {
+    if (!vc_enabled()) {
         if (s_state != VC_DISABLED) {
             if (s_state == VC_CONNECTED || s_state == VC_CONNECTING || s_state == VC_PREPARING)
                 vc_do_leave();
@@ -1460,7 +1495,7 @@ void VC_Frame(int msec)
 
 void VC_OnServerActive(void)
 {
-    if (!vc_enable->integer)
+    if (!vc_enabled())
         return;
 
     // Determine the canonical server we would join if we acted now.
@@ -1502,13 +1537,9 @@ void VC_SoundBackendDown(void)
         vc_destroy_participant_audio(&s_participants[i]);
 }
 
-/* HF1 round 6: voice chat is switched on.  Read by the sound start, which
- * runs before VC_Init at game start: the saved setting is already loaded then
- * (all configs run before CL_Init), so the cvar is looked up by name. */
 bool VC_WantsSoundSources(void)
 {
-    const cvar_t *v = vc_enable ? vc_enable : Cvar_FindVar("vc_enable");
-    return v && v->integer;
+    return vc_enabled();
 }
 
 void VC_SoundBackendUp(void)

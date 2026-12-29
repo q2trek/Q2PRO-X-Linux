@@ -44,6 +44,13 @@ the Free Software Foundation; either version 2 of the License, or
 
 ng_state_t ng;
 
+#if defined(__linux__)
+enum { NG_REPORT_COPY = 1, NG_REPORT_SAVE = 2 };
+static unsigned ng_report_pending;
+static uint32_t ng_report_deadline;
+static void ng_complete_reports(void);
+#endif
+
 /* ======================================================================
  * cvars
  * ====================================================================== */
@@ -579,6 +586,9 @@ void CL_NetworkGod_WireSend(netsrc_t sock, const void *data, size_t len,
         ng.out[ng.out_head].bytes = (uint32_t)len;
         ng.hostnet_game_tx_bytes = ng_sat_add_u64(ng.hostnet_game_tx_bytes,
                                                    (uint64_t)len);
+#if defined(__linux__)
+        ng.hostnet_game_tx_packets++;
+#endif
         ng.out[ng.out_head].at = NG_Now();
         ng.out_head = (ng.out_head + 1u) % NG_OUT_RING;
     }
@@ -690,6 +700,9 @@ void CL_NetworkGod_OnWireReceiveBytes(size_t bytes)
         return;
     ng.hostnet_game_rx_bytes = ng_sat_add_u64(ng.hostnet_game_rx_bytes,
                                                (uint64_t)bytes);
+#if defined(__linux__)
+    ng.hostnet_game_rx_packets++;
+#endif
 }
 
 void CL_NetworkGod_OnServerFrame(int frame_number, unsigned frameflags)
@@ -1159,16 +1172,55 @@ static void ng_host_traffic_tick(uint32_t now)
             e->impact = NG_TRAFFIC_IMPACT_NONE;
     }
 
+#if defined(__linux__)
+}
+
+static void ng_host_traffic_finish_check(uint32_t now)
+{
+    if (ng.host_traffic.check.state != NG_TRAFFIC_CHECK_RUNNING ||
+        !NG_HostNet_Get()->traffic_monitor)
+        return;
+
+    uint64_t current_us = Sys_Microseconds();
+    uint64_t deadline_us = ng.host_traffic.check.deadline_us;
+    if (current_us < deadline_us)
+        return;
+
+    uint64_t finish_us = deadline_us + NG_TRAFFIC_CHECK_GRACE_US;
+    if (current_us < finish_us && NG_HostNet_TrafficCheckPending(deadline_us)) {
+        uint32_t remaining_ms = (finish_us - current_us + 999u) / 1000u;
+        if (remaining_ms < NG_ANALYZE_INTERVAL_MS)
+            ng.next_analyze = now + remaining_ms;
+        return;
+    }
+
+    {
+        ng_traffic_game_metrics_t metrics = ng_host_metrics_capture(now);
+#else
     if (ng.host_traffic.check.state == NG_TRAFFIC_CHECK_RUNNING &&
         (int32_t)(now - ng.host_traffic.check.deadline) >= 0) {
+#endif
         uint64_t before = (uint64_t)ng.host_traffic.check.before_rx +
                           ng.host_traffic.check.before_tx;
+#if defined(__linux__)
+        uint64_t after = ng.host_traffic.check.after_rate;
+#else
         uint64_t after = (uint64_t)h->other_rx_bytes_per_sec +
                          h->other_tx_bytes_per_sec;
+#endif
 
         ng.host_traffic.check.after = metrics;
         ng.host_traffic.check.traffic_reduced = before > 0 &&
             after * 100u <= before * 70u;
+#if defined(__linux__)
+        ng.host_traffic.check.traffic_reduced &= ng.host_traffic.check.sampled_traffic;
+        Com_Printf("Network God traffic check: %s\n",
+                   ng.host_traffic.check.saw_background
+                       ? "background traffic exceeded the route interface threshold"
+                       : ng.host_traffic.check.sampled_traffic
+                       ? "no threshold exceeded on the route interface"
+                       : "route interface traffic unavailable");
+#endif
         if (!ng.host_traffic.check.traffic_reduced ||
             !ng_host_metrics_any(&metrics))
             ng.host_traffic.check.state = NG_TRAFFIC_CHECK_INSUFFICIENT;
@@ -1196,6 +1248,10 @@ static void ng_cmd_traffic_check(void)
     ng.host_traffic.check.state = NG_TRAFFIC_CHECK_RUNNING;
     ng.host_traffic.check.began_at = now;
     ng.host_traffic.check.deadline = now + 30000u;
+#if defined(__linux__)
+    ng.host_traffic.check.began_us = Sys_Microseconds();
+    ng.host_traffic.check.deadline_us = ng.host_traffic.check.began_us + 30000000u;
+#endif
     ng.host_traffic.check.before_rx = h->other_rx_bytes_per_sec;
     ng.host_traffic.check.before_tx = h->other_tx_bytes_per_sec;
     ng.host_traffic.check.before = ng_host_metrics_capture(now);
@@ -1545,6 +1601,12 @@ static void ng_publish(uint32_t now)
         s->host_have_gateway = hn->have_gateway;
         s->host_gateway_rtt_ms = hn->gateway_rtt_ms;
         s->host_gateway_samples = hn->gateway_samples;
+#if defined(__linux__)
+        s->host_route = hn->route;
+        s->host_have_counters = hn->have_counters;
+        s->host_rx_bytes = hn->rx_bytes;
+        s->host_tx_bytes = hn->tx_bytes;
+#endif
         s->host_have_bytes = hn->have_bytes;
         s->host_traffic_monitor = hn->traffic_monitor;
         s->host_source_scan_enabled = hn->source_scan_enabled;
@@ -1754,6 +1816,16 @@ static void ng_publish(uint32_t now)
     ng.snap_valid = true;
 }
 
+#if defined(__linux__)
+void NG_RefreshHostLink(void)
+{
+    uint32_t now = NG_Now();
+
+    if (NG_HostNet_Refresh(now) && ng.snap_valid)
+        ng_publish(now);
+}
+#endif
+
 bool CL_NetworkGod_GetSnapshot(network_god_snapshot_t *out)
 {
     if (!out)
@@ -1844,6 +1916,10 @@ void CL_NetworkGod_Frame(unsigned now_ms)
     ng_update_mode();
 
     if (!ng.active) {
+#if defined(__linux__)
+        if (ng_report_pending)
+            ng_complete_reports();
+#endif
         /* One branch.  The only thing that may still run is the arbiter
          * bookkeeping for an accepted child module that owns a stage. */
         if (ng.adapter_installed && !ng.stage[NG_STAGE_LAB] &&
@@ -1907,8 +1983,25 @@ void CL_NetworkGod_Frame(unsigned now_ms)
         /* Host network facts on their own bounded cadence (PO 2026-08-02):
          * link type, first-hop RTT and OTHER traffic are measured, so the
          * advice can name a fact instead of reciting an ISP checklist. */
+#if defined(__linux__)
+        if (ng_report_pending)
+            NG_HostNet_Refresh(now);
+#endif
         NG_HostNet_Tick(now);
+#if defined(__linux__)
+        bool report_ready = false;
+        if (ng_report_pending) {
+            report_ready = NG_HostNet_ReportReady(now);
+            if (!report_ready && (int32_t)(Sys_Milliseconds() - ng_report_deadline) >= 0) {
+                NG_HostNet_ClearSample();
+                report_ready = true;
+            }
+        }
+#endif
         ng_host_traffic_tick(now);
+#if defined(__linux__)
+        ng_host_traffic_finish_check(now);
+#endif
 
         ng_fill_doctor_input(&din, now);
         ng_doctor_evaluate(&ng.doctor, &din);
@@ -1983,6 +2076,9 @@ void CL_NetworkGod_Frame(unsigned now_ms)
                 const ng_hostnet_t *hn = NG_HostNet_Get();
                 gin.host_have_link = hn->have_link;
                 gin.host_wireless = hn->wireless;
+#if defined(__linux__)
+                gin.host_have_wireless = hn->route.have_wireless;
+#endif
                 gin.host_link_mbps = hn->link_mbps;
                 gin.host_have_gateway = hn->have_gateway;
                 gin.host_gateway_rtt_ms = hn->gateway_rtt_ms;
@@ -2131,6 +2227,13 @@ void CL_NetworkGod_Frame(unsigned now_ms)
         ng_fill_plan_input(&pin, now);
         ng_plan_build(&ng.plan, &ng.doctor, &pin);
         ng_governor_tick(now);
+#if defined(__linux__)
+        if (report_ready) {
+            ng.next_publish = now + NG_PUBLISH_INTERVAL_MS;
+            ng_publish(now);
+            ng_complete_reports();
+        }
+#endif
     }
 
     if ((int32_t)(now - ng.next_publish) >= 0) {
@@ -2611,6 +2714,37 @@ static void ng_cmd_report_save(void)
                    ok_txt, ok_json);
 }
 
+#if defined(__linux__)
+static void ng_complete_reports(void)
+{
+    unsigned pending = ng_report_pending;
+    ng_report_pending = 0;
+    if (pending & NG_REPORT_COPY)
+        ng_cmd_report_copy();
+    if (pending & NG_REPORT_SAVE)
+        ng_cmd_report_save();
+}
+
+static void ng_request_report(unsigned action)
+{
+    if (!ng_report_pending)
+        ng_report_deadline = Sys_Milliseconds() + 2000u;
+    ng_report_pending |= action;
+    if (!CL_NetworkGod_Active())
+        ng_complete_reports();
+}
+
+static void ng_request_report_copy(void)
+{
+    ng_request_report(NG_REPORT_COPY);
+}
+
+static void ng_request_report_save(void)
+{
+    ng_request_report(NG_REPORT_SAVE);
+}
+#endif
+
 static void ng_cmd_hud_edit(void)
 {
     if (!CL_NetworkGod_HudEditActive()) {
@@ -2712,8 +2846,13 @@ void CL_NetworkGod_Init(void)
     Cmd_AddCommand("network_god_undo", ng_cmd_undo);
     Cmd_AddCommand("network_god_keep", ng_cmd_keep);
     Cmd_AddCommand("network_god_reset_session", ng_cmd_reset_session);
+#if defined(__linux__)
+    Cmd_AddCommand("network_god_report_copy", ng_request_report_copy);
+    Cmd_AddCommand("network_god_report_save", ng_request_report_save);
+#else
     Cmd_AddCommand("network_god_report_copy", ng_cmd_report_copy);
     Cmd_AddCommand("network_god_report_save", ng_cmd_report_save);
+#endif
     Cmd_AddCommand("network_god_traffic_check", ng_cmd_traffic_check);
     Cmd_AddCommand("network_god_hud_edit", ng_cmd_hud_edit);
     Cmd_AddCommand("network_god_hud_reset", ng_cmd_hud_reset);

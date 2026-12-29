@@ -89,6 +89,9 @@ typedef struct {
     }           local_rebaseline;
     uint64_t    hostnet_game_rx_bytes; /* physical Quake bytes / NIC sample */
     uint64_t    hostnet_game_tx_bytes;
+#if defined(__linux__)
+    uint64_t    hostnet_game_rx_packets, hostnet_game_tx_packets;
+#endif
     char        server_hostname[80];    /* from the server's status reply    */
     bool        hostname_requested;
     uint64_t    c_hostnet_probes;
@@ -109,6 +112,10 @@ typedef struct {
             uint32_t before_rx;
             uint32_t before_tx;
             bool traffic_reduced;
+#if defined(__linux__)
+            bool sampled_traffic, saw_background;
+            uint64_t after_rate, began_us, deadline_us;
+#endif
             ng_traffic_game_metrics_t before;
             ng_traffic_game_metrics_t after;
         } check;
@@ -267,8 +274,38 @@ typedef struct {
     bool     source_scanned;
     ng_host_scan_status_t source_status;
     uint32_t source_mask;
+#if defined(__linux__)
+    ng_linux_route_t route;
+    bool     have_counters;
+    uint64_t counters_us;
+    uint32_t probe_rx_bytes, probe_tx_bytes;
+#endif
 } ng_hostnet_t;
 
+#if defined(__linux__)
+#define NG_TRAFFIC_CHECK_GRACE_US 1000000u
+
+typedef struct {
+    ng_linux_route_t route;
+    uint32_t ifindex;
+    bool have_link, link_up, virtual_link, wireless;
+    bool have_counters, loopback;
+    int link_mbps, gateway_rtt_ms;
+    uint32_t gateway_samples;
+    uint64_t rx_bytes, tx_bytes, counters_us;
+    uint32_t probe_rx_bytes, probe_tx_bytes;
+    unsigned ethernet_header_bytes;
+} ng_linux_hostnet_sample_t;
+
+void NG_LinuxHostNet_Collect(const netadr_t *remote, const netadr_t *local, bool monitor,
+                            ng_linux_hostnet_sample_t *sample,
+                            void (*counters_read)(uint64_t));
+bool NG_HostNet_TrafficCheckPending(uint64_t deadline_us);
+bool NG_HostNet_Refresh(uint32_t now);
+bool NG_HostNet_ReportReady(uint32_t now);
+void NG_HostNet_ClearSample(void);
+void NG_RefreshHostLink(void);
+#endif
 
 void NG_HostNet_Tick(uint32_t now);
 void NG_HostNet_Reset(void);

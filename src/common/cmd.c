@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/utils.h"
 #include "client/client.h"
 #if USE_CLIENT
+#include "client/q2prox_feature.h"
 #include "client/ru_input.h"
 #endif
 
@@ -339,12 +340,47 @@ static void cbuf_drop_remote_latch_(cmdbuf_t *buf)
         buf->current_origin = CMD_ORIGIN_CONSOLE;
 }
 
+static int cmd_line_length(const char *text, int length)
+{
+    bool quoted = false;
+    for (int i = 0; i < length; i++) {
+        if (text[i] == '"')
+            quoted = !quoted;
+        if ((!quoted && text[i] == ';') || text[i] == '\n')
+            return i;
+    }
+    return length;
+}
+
+#if USE_CLIENT
+bool Cmd_ActionHidden(const char *text)
+{
+    char line[MAX_STRING_CHARS];
+    size_t length = strlen(text);
+    if (length >= sizeof(line))
+        return false;
+    length = cmd_line_length(text, length);
+    memcpy(line, text, length);
+    line[length] = 0;
+
+    const char *args = line;
+    const char *name = COM_Parse(&args);
+    return Q2PROX_NameHidden(name) ||
+        (!Q_stricmp(name, "pushmenu") && Q2PROX_NameHidden(COM_Parse(&args)));
+}
+
+void Cmd_PrintUnavailable(const char *name)
+{
+    if (*name != '-')
+        Com_Printf("\"%s\" is not available in this build\n", name);
+}
+#endif
+
 void Cbuf_Execute(cmdbuf_t *buf)
 {
     int     i;
     char    *text;
     char    line[MAX_STRING_CHARS];
-    int     quotes;
     bool    ok;
     bool    console_output;
 
@@ -359,15 +395,7 @@ void Cbuf_Execute(cmdbuf_t *buf)
 // find a \n or ; line break
         text = buf->text;
 
-        quotes = 0;
-        for (i = 0; i < buf->cursize; i++) {
-            if (text[i] == '"')
-                quotes++;
-            if (!(quotes & 1) && text[i] == ';')
-                break;    // don't break if inside a quoted string
-            if (text[i] == '\n')
-                break;
-        }
+        i = cmd_line_length(text, buf->cursize);
 
         // check for overflow
         ok = false;
@@ -614,8 +642,13 @@ void Cmd_Alias_g(genctx_t *ctx)
 {
     cmdalias_t *a;
 
-    FOR_EACH_ALIAS(a)
+    FOR_EACH_ALIAS(a) {
+#if USE_CLIENT
+        if (Q2PROX_NameHidden(a->name))
+            continue;
+#endif
         Prompt_AddMatch(ctx, a->name);
+    }
 }
 
 
@@ -1944,6 +1977,10 @@ void Cmd_Command_g(genctx_t *ctx)
     FOR_EACH_CMD(cmd) {
         if (COM_DEDICATED && !cmd->function)
             continue;
+#if USE_CLIENT
+        if (Q2PROX_NameHidden(cmd->name))
+            continue;
+#endif
         Prompt_AddMatch(ctx, cmd->name);
     }
 }
@@ -1997,6 +2034,13 @@ static void cmd_execute_command_(cmdbuf_t *buf)
      * console, menu, cl_cmdbuf, stufftext — are untouched. */
     if (Q2PROX_ModCfg_FilterCommand(buf))
         return;
+
+#if USE_CLIENT
+    if (Q2PROX_NameHidden(cmd_argv[0])) {
+        Cmd_PrintUnavailable(cmd_argv[0]);
+        return;
+    }
+#endif
 
     // check functions
     cmd = Cmd_Find(cmd_argv[0]);

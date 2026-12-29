@@ -30,6 +30,7 @@ the Free Software Foundation; either version 2 of the License, or
  */
 
 #include "client.h"
+#include "client/q2prox_feature.h"
 #include "network_god_internal.h"
 #include "system/pthread.h"
 
@@ -46,7 +47,15 @@ the Free Software Foundation; either version 2 of the License, or
 #include <winsvc.h>
 #endif
 
+#if defined(__linux__)
+static ng_hostnet_t s_hostnet = {
+    .link_mbps = NG_NO_VALUE,
+    .gateway_rtt_ms = NG_NO_VALUE,
+};
+static uint32_t s_link_generation;
+#else
 static ng_hostnet_t s_hostnet;
+#endif
 static uint32_t     s_hostnet_next_ms;
 static bool         s_link_sampled;
 static bool         s_monitor_was_enabled;
@@ -74,7 +83,9 @@ typedef struct {
 
 static ng_carrier_baseline_t *s_carrier_baseline;
 static size_t                 s_carrier_baseline_count;
+#endif
 
+#if defined(_WIN32) || defined(__linux__)
 typedef struct {
     uint32_t generation;
     uint32_t requested_at;
@@ -82,8 +93,16 @@ typedef struct {
     bool     local_endpoint;
     bool     traffic_monitor;
     bool     scan_sources;
+#if defined(__linux__)
+    netadr_t local;
+    bool have_local;
+    uint64_t game_rx, game_tx;
+    uint64_t game_rx_packets, game_tx_packets;
+    uint32_t rx_threshold, tx_threshold, sustain_ms;
+#endif
 } ng_host_worker_job_t;
 
+#if defined(_WIN32)
 typedef struct {
     uint32_t generation;
     uint32_t requested_at;
@@ -108,6 +127,16 @@ typedef struct {
     ng_host_scan_status_t source_status;
     uint32_t source_mask;
 } ng_host_worker_result_t;
+#else
+typedef struct {
+    ng_host_worker_job_t job;
+    ng_linux_hostnet_sample_t sample;
+    uint64_t published_us;
+} ng_host_worker_result_t;
+
+/* Accessed under s_host_lock. The timestamp belongs to s_host_job. */
+static uint64_t s_host_counters_us;
+#endif
 
 static pthread_t       s_host_thread;
 static pthread_mutex_t s_host_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -121,9 +150,11 @@ static ng_host_worker_result_t s_host_result;
 static uint32_t        s_host_result_serial;
 static uint32_t        s_host_consumed_serial;
 static uint32_t        s_host_generation = 1;
+#if defined(_WIN32)
 static uint32_t        s_worker_carrier_generation;
 
 static const char      s_icmp_payload[8] = "q2prox-x";
+#endif
 
 static uint32_t ng_u64_rate(uint64_t bytes, uint32_t dt)
 {
@@ -137,6 +168,7 @@ static uint32_t ng_u64_rate(uint64_t bytes, uint32_t dt)
     return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
 }
 
+#if defined(_WIN32)
 static bool ng_hostnet_route_for(const netadr_t *to, NET_LUID *out_luid,
                                  ULONG *out_index, IPAddr *out_gateway)
 {
@@ -594,6 +626,14 @@ static ng_host_scan_status_t ng_scan_source_mask(uint32_t *out_mask)
 
 static void ng_host_worker_collect(const ng_host_worker_job_t *job,
                                    ng_host_worker_result_t *out);
+#else
+static void ng_host_worker_counters_read(uint64_t counters_us)
+{
+    pthread_mutex_lock(&s_host_lock);
+    s_host_counters_us = counters_us;
+    pthread_mutex_unlock(&s_host_lock);
+}
+#endif
 
 static void *ng_host_worker(void *unused)
 {
@@ -615,13 +655,24 @@ static void *ng_host_worker(void *unused)
         pthread_mutex_unlock(&s_host_lock);
 
         memset(&result, 0, sizeof(result));
+#if defined(_WIN32)
         result.gateway_rtt_ms = NG_NO_VALUE;
         result.source_status = job.scan_sources ? NG_HOST_SCAN_ERROR
                                                 : NG_HOST_SCAN_IDLE;
         ng_host_worker_collect(&job, &result);
+#else
+        result.job = job;
+        NG_LinuxHostNet_Collect(&job.remote, job.have_local ? &job.local : NULL,
+                               job.traffic_monitor, &result.sample,
+                               ng_host_worker_counters_read);
+#endif
 
         pthread_mutex_lock(&s_host_lock);
         s_host_busy = false;
+#if defined(__linux__)
+        if (result.sample.have_counters)
+            result.published_us = Sys_Microseconds();
+#endif
         /* Publish with the job generation. The consumer rejects a result
          * completed after mode-off, disconnect or route-generation reset. */
         s_host_result = result;
@@ -635,6 +686,10 @@ static bool ng_host_worker_start(void)
 {
     int rc;
 
+#if defined(__linux__)
+    if (s_host_thread_running)
+        return true;
+#endif
     pthread_mutex_lock(&s_host_lock);
     if (s_host_thread_running) {
         pthread_mutex_unlock(&s_host_lock);
@@ -663,9 +718,17 @@ static bool ng_host_worker_request(const ng_host_worker_job_t *job)
 
     if (!job || !ng_host_worker_start())
         return false;
+#if defined(__linux__)
+    if (pthread_mutex_trylock(&s_host_lock))
+        return false;
+#else
     pthread_mutex_lock(&s_host_lock);
+#endif
     if (!s_host_request && !s_host_busy) {
         s_host_job = *job;
+#if defined(__linux__)
+        s_host_counters_us = 0;
+#endif
         s_host_request = true;
         pthread_cond_signal(&s_host_cond);
         queued = true;
@@ -678,7 +741,12 @@ static bool ng_host_worker_poll(ng_host_worker_result_t *out)
 {
     bool have = false;
 
+#if defined(__linux__)
+    if (pthread_mutex_trylock(&s_host_lock))
+        return false;
+#else
     pthread_mutex_lock(&s_host_lock);
+#endif
     if (s_host_result_serial != s_host_consumed_serial) {
         if (out)
             *out = s_host_result;
@@ -689,15 +757,34 @@ static bool ng_host_worker_poll(ng_host_worker_result_t *out)
     return have;
 }
 
+#if defined(__linux__)
+bool NG_HostNet_TrafficCheckPending(uint64_t deadline_us)
+{
+    /* Only the main thread writes s_host_job. */
+    if (s_host_job.generation != s_host_generation)
+        return false;
+    if (pthread_mutex_trylock(&s_host_lock))
+        return true;
+    bool pending = s_host_counters_us && s_host_counters_us <= deadline_us &&
+                   (s_host_busy || s_host_result_serial != s_host_consumed_serial);
+    pthread_mutex_unlock(&s_host_lock);
+    return pending;
+}
+#endif
+
 static void ng_host_worker_invalidate(void)
 {
+#if defined(_WIN32)
     pthread_mutex_lock(&s_host_lock);
+#endif
     s_host_generation++;
     if (!s_host_generation)
         s_host_generation = 1;
+#if defined(_WIN32)
     s_host_request = false;
     s_host_consumed_serial = s_host_result_serial;
     pthread_mutex_unlock(&s_host_lock);
+#endif
 }
 
 static void ng_host_worker_shutdown(void)
@@ -722,6 +809,7 @@ static void ng_host_worker_shutdown(void)
     pthread_mutex_unlock(&s_host_lock);
 }
 
+#if defined(_WIN32)
 static void ng_host_worker_collect(const ng_host_worker_job_t *job,
                                    ng_host_worker_result_t *out)
 {
@@ -940,7 +1028,126 @@ static void ng_hostnet_apply_result(ng_hostnet_t *h,
     }
 }
 
+#else
+
+static void ng_hostnet_set_link(ng_hostnet_t *h, const ng_linux_hostnet_sample_t *sample)
+{
+    h->route = sample->route;
+    h->interface_luid = sample->ifindex;
+    h->have_link = sample->have_link;
+    h->link_up = sample->link_up;
+    h->link_mbps = sample->link_mbps;
+    h->wireless = sample->wireless;
+    h->game_route_virtual = sample->virtual_link;
+    h->have_gateway = sample->route.gateway[0] != 0;
+    h->gateway_rtt_ms = sample->gateway_rtt_ms;
+    h->gateway_samples = sample->gateway_samples;
+}
+
+bool NG_HostNet_ReportReady(uint32_t now)
+{
+    return cls.state != ca_active ||
+           (s_link_sampled && s_link_generation == s_host_generation &&
+            now - s_hostnet.sampled_at < NG_HOSTNET_INTERVAL_MS);
+}
+
+void NG_HostNet_ClearSample(void)
+{
+    const ng_linux_hostnet_sample_t unavailable = {
+        .link_mbps = NG_NO_VALUE, .gateway_rtt_ms = NG_NO_VALUE,
+    };
+    ng_hostnet_set_link(&s_hostnet, &unavailable);
+    s_hostnet.have_counters = s_hostnet.have_bytes = false;
+    s_hostnet.rx_bytes = s_hostnet.tx_bytes = 0;
+    s_hostnet.other_rx_bytes_per_sec = s_hostnet.other_tx_bytes_per_sec = 0;
+    s_hostnet.other_bytes_per_sec = 0;
+    s_hostnet.traffic_load = NG_TRAFFIC_LOAD_UNKNOWN;
+    ng_traffic_eval_reset(&s_hostnet.traffic_eval);
+    s_link_sampled = false;
+}
+
+bool NG_HostNet_Refresh(uint32_t now)
+{
+    if (!s_link_sampled || NG_HostNet_ReportReady(now) ||
+        Cvar_VariableInteger("cl_network_god_traffic_monitor"))
+        return false;
+
+    NG_HostNet_ClearSample();
+    s_hostnet_next_ms = 0;
+    return true;
+}
+
+static void ng_hostnet_apply_result(ng_hostnet_t *h, const ng_host_worker_result_t *r)
+{
+    const ng_host_worker_job_t *job = &r->job;
+    const ng_linux_hostnet_sample_t *sample = &r->sample;
+
+    if (!NG_HostResultGenerationValid(s_host_generation, job->generation))
+        return;
+
+    bool same_link = h->interface_luid == sample->ifindex &&
+                     !strcmp(h->route.interface, sample->route.interface);
+    uint32_t elapsed = sample->counters_us > h->counters_us
+        ? (sample->counters_us - h->counters_us) / 1000 : 0;
+    h->have_bytes = h->have_counters && sample->have_counters && same_link &&
+                    elapsed && sample->rx_bytes >= h->rx_bytes &&
+                    sample->tx_bytes >= h->tx_bytes;
+    h->other_rx_bytes_per_sec = h->other_tx_bytes_per_sec = h->other_bytes_per_sec = 0;
+    if (h->have_bytes) {
+        uint64_t headers = (job->remote.type == NA_IP6 ? 48 : 28) +
+                           sample->ethernet_header_bytes;
+        uint64_t game_rx = job->game_rx + headers * job->game_rx_packets;
+        uint64_t game_tx = job->game_tx + headers * job->game_tx_packets;
+        uint64_t rx = sample->rx_bytes - h->rx_bytes;
+        uint64_t tx = sample->tx_bytes - h->tx_bytes;
+        if (sample->loopback)
+            game_rx = game_tx = game_rx + game_tx;
+        game_rx += h->probe_rx_bytes;
+        game_tx += h->probe_tx_bytes;
+        h->other_rx_bytes_per_sec = ng_u64_rate(rx - min(rx, game_rx), elapsed);
+        h->other_tx_bytes_per_sec = ng_u64_rate(tx - min(tx, game_tx), elapsed);
+        uint64_t total = (uint64_t)h->other_rx_bytes_per_sec + h->other_tx_bytes_per_sec;
+        h->other_bytes_per_sec = min(total, UINT32_MAX);
+        if (ng.host_traffic.check.state == NG_TRAFFIC_CHECK_RUNNING &&
+            h->counters_us >= ng.host_traffic.check.began_us &&
+            sample->counters_us <= ng.host_traffic.check.deadline_us &&
+            r->published_us <= ng.host_traffic.check.deadline_us + NG_TRAFFIC_CHECK_GRACE_US) {
+            ng.host_traffic.check.sampled_traffic = true;
+            ng.host_traffic.check.after_rate = total;
+            ng.host_traffic.check.saw_background |=
+                h->other_rx_bytes_per_sec >= job->rx_threshold ||
+                h->other_tx_bytes_per_sec >= job->tx_threshold;
+        }
+    } else {
+        ng_traffic_eval_reset(&h->traffic_eval);
+    }
+
+    ng_hostnet_set_link(h, sample);
+    s_link_sampled = true;
+    s_link_generation = job->generation;
+    h->game_route_local = job->local_endpoint;
+    h->have_counters = sample->have_counters;
+    h->sampled_at = job->requested_at;
+    h->counters_us = sample->counters_us;
+    h->rx_bytes = sample->rx_bytes;
+    h->tx_bytes = sample->tx_bytes;
+    h->probe_rx_bytes = sample->probe_rx_bytes;
+    h->probe_tx_bytes = sample->probe_tx_bytes;
+    h->traffic_rx_threshold = job->rx_threshold;
+    h->traffic_tx_threshold = job->tx_threshold;
+
+    const ng_traffic_input_t input = {
+        .now = sample->counters_us / 1000, .enabled = job->traffic_monitor,
+        .have_sample = h->have_bytes, .rx_bytes_per_sec = h->other_rx_bytes_per_sec,
+        .tx_bytes_per_sec = h->other_tx_bytes_per_sec, .rx_threshold = job->rx_threshold,
+        .tx_threshold = job->tx_threshold, .sustain_ms = job->sustain_ms,
+        .clear_ms = NG_HOSTNET_CLEAR_MS,
+    };
+    ng_traffic_eval_tick(&h->traffic_eval, &input);
+    h->traffic_load = NG_TrafficLoadClassify(&h->traffic_eval, &input);
+}
 #endif /* _WIN32 */
+#endif /* _WIN32 || __linux__ */
 
 static void ng_hostnet_disable_source_scan(void)
 {
@@ -982,6 +1189,15 @@ void NG_HostNet_Tick(uint32_t now)
     if (!CL_NetworkGod_Active() || cls.state != ca_active)
         return;
     monitor = Cvar_VariableInteger("cl_network_god_traffic_monitor") != 0;
+#if defined(__linux__)
+    if (monitor != s_monitor_was_enabled) {
+        ng_host_worker_invalidate();
+        s_hostnet.have_counters = false;
+        s_hostnet.rx_bytes = s_hostnet.tx_bytes = 0;
+        s_hostnet.probe_rx_bytes = s_hostnet.probe_tx_bytes = 0;
+        ng.hostnet_game_rx_packets = ng.hostnet_game_tx_packets = 0;
+    }
+#endif
     if (!monitor && s_monitor_was_enabled)
         ng_hostnet_disable_monitor();
     if (monitor && !s_monitor_was_enabled) {
@@ -996,7 +1212,7 @@ void NG_HostNet_Tick(uint32_t now)
         s_hostnet.traffic_eval.state = NG_TRAFFIC_LEARNING;
         s_hostnet.traffic_load = NG_TRAFFIC_LOAD_UNKNOWN;
     }
-    source_scan = monitor &&
+    source_scan = monitor && Q2PROX_FeatureAvailable(QFEAT_NG_APP_SCAN) &&
         Cvar_VariableInteger("cl_network_god_traffic_app_scan") != 0;
     if (!source_scan && s_source_was_enabled)
         ng_hostnet_disable_source_scan();
@@ -1009,13 +1225,15 @@ void NG_HostNet_Tick(uint32_t now)
         s_hostnet.source_mask = 0;
     }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     {
         ng_host_worker_result_t result;
         if (ng_host_worker_poll(&result)) {
             ng_hostnet_apply_result(&s_hostnet, &result);
+#if defined(_WIN32)
             if (s_hostnet.have_link)
                 s_link_sampled = true;
+#endif
         }
     }
 #endif
@@ -1052,6 +1270,35 @@ void NG_HostNet_Tick(uint32_t now)
             }
         }
     }
+#elif defined(__linux__)
+    ng_host_worker_job_t job = {
+        .generation = s_host_generation, .requested_at = now,
+        .remote = cls.netchan.remote_address,
+        .local_endpoint = NET_IsLocalAddress(&cls.netchan.remote_address),
+        .traffic_monitor = monitor,
+    };
+    job.have_local = job.local_endpoint ||
+        NET_GetAddressForType(NS_CLIENT, job.remote.type, &job.local);
+    if (monitor) {
+        job.rx_threshold = (uint32_t)ng_clamp_int(
+            Cvar_VariableInteger("cl_network_god_traffic_rx_kbps"), 64, 65536) * 1024u;
+        job.tx_threshold = (uint32_t)ng_clamp_int(
+            Cvar_VariableInteger("cl_network_god_traffic_tx_kbps"), 16, 65536) * 1024u;
+        job.sustain_ms = (uint32_t)ng_clamp_int(
+            Cvar_VariableInteger("cl_network_god_traffic_sustain_sec"), 5, 60) * 1000u;
+        if (!job.local_endpoint) {
+            job.game_rx = ng.hostnet_game_rx_bytes;
+            job.game_tx = ng.hostnet_game_tx_bytes;
+            job.game_rx_packets = ng.hostnet_game_rx_packets;
+            job.game_tx_packets = ng.hostnet_game_tx_packets;
+        }
+    }
+    if (ng_host_worker_request(&job)) {
+        ng.hostnet_game_rx_bytes = ng.hostnet_game_tx_bytes = 0;
+        ng.hostnet_game_rx_packets = ng.hostnet_game_tx_packets = 0;
+        s_hostnet_next_ms = now + NG_HOSTNET_INTERVAL_MS;
+        ng.c_hostnet_probes++;
+    }
 #else
     s_hostnet_next_ms = now + NG_HOSTNET_INTERVAL_MS;
     (void)now;
@@ -1060,12 +1307,16 @@ void NG_HostNet_Tick(uint32_t now)
 
 void NG_HostNet_Reset(void)
 {
-#if defined(_WIN32)
-    /* Never wait for Windows enumeration/process scanning in a live frame.
+#if defined(_WIN32) || defined(__linux__)
+    /* Never wait for the collector in a live frame.
      * In-flight work is invalidated by generation and discarded on publish. */
     ng_host_worker_invalidate();
 #endif
     memset(&s_hostnet, 0, sizeof(s_hostnet));
+#if defined(__linux__)
+    s_hostnet.link_mbps = NG_NO_VALUE;
+    ng.hostnet_game_rx_packets = ng.hostnet_game_tx_packets = 0;
+#endif
     s_hostnet.gateway_rtt_ms = NG_NO_VALUE;
     s_hostnet.source_status = NG_HOST_SCAN_DISABLED;
     ng_traffic_eval_reset(&s_hostnet.traffic_eval);
@@ -1082,8 +1333,10 @@ void NG_HostNet_Reset(void)
 void NG_HostNet_Shutdown(void)
 {
     NG_HostNet_Reset();
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     ng_host_worker_shutdown();
+#endif
+#if defined(_WIN32)
     free(s_carrier_baseline);
     s_carrier_baseline = NULL;
     s_carrier_baseline_count = 0;

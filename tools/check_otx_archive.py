@@ -90,6 +90,9 @@ def find_zlib(build, entry, entries, opts, cc, objdir):
             if p.is_dir() and p not in incs:
                 incs.append(p)
     if not any((p / 'zlib.h').is_file() for p in incs):
+        if (sys.platform != 'win32' and
+                '#define USE_ZLIB 1' in (build / 'config.h').read_text(encoding='utf-8').splitlines()):
+            return incs, ['-lz'], 'system library'
         sys.exit(f'zlib.h not found in the client include dirs {incs}')
 
     libs = sorted(build.glob('subprojects/zlib*/libz.a'))
@@ -445,7 +448,11 @@ def main():
                  else syntax.stderr.strip())
 
     exe = out / 'test_otx_archive.exe'
+    fixture_warnings = []
+    if sys.platform != 'win32':
+        fixture_warnings = ['-Wno-format-truncation', '-Wno-maybe-uninitialized']
     build = run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wstrict-prototypes',
+                 *fixture_warnings,
                  '-Wmissing-prototypes', '-Wpointer-arith', '-Werror=vla', '-D__USE_MINGW_ANSI_STDIO=1',
                  '-D_FILE_OFFSET_BITS=64', *[f'-I{p}' for p in incs],
                  ROOT / 'tests/test_otx_archive.c', ROOT / 'src/client/otx_archive.c', *zlibs, '-o', exe],

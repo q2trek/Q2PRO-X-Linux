@@ -25,3 +25,6 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 void IN_Frame(void);
 void IN_Activate(void);
 void IN_WarpMouse(int x, int y);
+#ifndef _WIN32
+bool IN_NeedSystemPointer(void);
+#endif

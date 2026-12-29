@@ -61,7 +61,6 @@ the Free Software Foundation; either version 2 of the License, or
 #define otx_tell_(f)            _ftelli64(f)
 #else
 #include <unistd.h>
-#define otx_open_excl_(p)       open((p), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644)
 #define otx_write_(fd, b, n)    write((fd), (b), (n))
 #define otx_close_(fd)          close(fd)
 #define otx_mkdir_(p)           mkdir((p), 0755)
@@ -698,6 +697,35 @@ static bool otx_zip_check_overlap_(otx_zip_t *z, otx_zip_entry_t **by_offset, in
 /* Output                                                              */
 /* ------------------------------------------------------------------ */
 
+#ifndef _WIN32
+int OTX_OpenDir(int parent, const char *name, mode_t mode)
+{
+    if (!*name || !strcmp(name, "..") || strchr(name, '/')) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (mode && mkdirat(parent, name, mode) && errno != EEXIST)
+        return -1;
+    return openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+}
+
+int OTX_OpenParent(int parent, char *path, mode_t mode, const char **name)
+{
+    int fd = OTX_OpenDir(parent, ".", 0);
+    for (char *slash; fd >= 0 && (slash = strchr(path, '/')); path = slash + 1) {
+        *slash = 0;
+        int next = OTX_OpenDir(fd, path, mode);
+        int err = errno;
+        *slash = '/';
+        close(fd);
+        errno = err;
+        fd = next;
+    }
+    *name = path;
+    return fd;
+}
+#endif
+
 static bool otx_is_dir_(const char *path)
 {
 #ifdef _WIN32
@@ -720,6 +748,7 @@ static bool otx_make_dir_(otx_zip_t *z, const char *path)
 }
 
 /* Creates every directory of path below the first `root` bytes. */
+#ifdef _WIN32
 static bool otx_make_parents_(otx_zip_t *z, char *path, size_t root)
 {
     for (char *p = path + root + 1; *p; p++) {
@@ -733,6 +762,7 @@ static bool otx_make_parents_(otx_zip_t *z, char *path, size_t root)
     }
     return true;
 }
+#endif
 
 static bool otx_write_all_(otx_zip_t *z, int fd, const unsigned char *p, size_t n, const char *show)
 {
@@ -864,8 +894,14 @@ static bool otx_zip_extract_all_(otx_zip_t *z, const char *dest_dir,
         return otx_fail_(z, "out of memory");
     }
 
+#ifndef _WIN32
+    int dest = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dest < 0)
+        ok = otx_fail_(z, "cannot open destination: %s", strerror(errno));
+#endif
     for (int i = 0; ok && i < count; i++) {
         const otx_zip_entry_t *e = &entries[i];
+#ifdef _WIN32
         path[root] = '/';
         memcpy(path + root + 1, e->name, e->key_len);
         path[root + 1 + e->key_len] = 0;
@@ -878,6 +914,29 @@ static bool otx_zip_extract_all_(otx_zip_t *z, const char *dest_dir,
             continue;
         }
         int fd = otx_open_excl_(path);
+#else
+        char relative[OTX_ZIP_NAME_MAX + 1];
+        memcpy(relative, e->name, e->key_len);
+        relative[e->key_len] = 0;
+        const char *name;
+        int parent = OTX_OpenParent(dest, relative, 0755, &name);
+        if (parent < 0) {
+            ok = otx_fail_(z, "cannot open parent of \"%s\": %s", relative, strerror(errno));
+            break;
+        }
+        int fd;
+        if (e->dir)
+            fd = OTX_OpenDir(parent, name, 0755);
+        else
+            fd = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+        int err = errno;
+        close(parent);
+        errno = err;
+        if (e->dir && fd >= 0) {
+            close(fd);
+            continue;
+        }
+#endif
         if (fd < 0) {
             ok = otx_fail_(z, "entry \"%s\": cannot create file: %s",
                            otx_show_(show, e->name, e->name_len), strerror(errno));
@@ -888,6 +947,10 @@ static bool otx_zip_extract_all_(otx_zip_t *z, const char *dest_dir,
             ok = otx_fail_(z, "entry \"%s\": close failed: %s",
                            otx_show_(show, e->name, e->name_len), strerror(errno));
     }
+#ifndef _WIN32
+    if (dest >= 0)
+        close(dest);
+#endif
     free(in);
     free(out);
     return ok;

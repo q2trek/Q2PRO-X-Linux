@@ -261,6 +261,9 @@ typedef struct {
     /* MEASURED host facts (PO 2026-08-02): advice names a fact or stays
      * silent — never a blind ISP checklist. */
     bool     host_have_link;
+#if defined(__linux__)
+    bool     host_have_wireless;
+#endif
     bool     host_wireless;
     int      host_link_mbps;
     bool     host_have_gateway;

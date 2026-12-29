@@ -106,9 +106,10 @@ static void *get_proc_addr(const char *sym)
     return glXGetProcAddressARB((const GLubyte *)sym);
 }
 
-static void swap_buffers(void)
+static vid_present_result_t swap_buffers(void)
 {
     glXSwapBuffers(x11.dpy, x11.win);
+    return (vid_present_result_t){ true, 0 };
 }
 
 static void swap_interval(int val)
@@ -734,7 +735,7 @@ static void pump_events(void)
             button_event(&event.xbutton);
             break;
         case MotionNotify:
-            UI_MouseEvent(event.xmotion.x, event.xmotion.y);
+            CL_MouseEvent(event.xmotion.x, event.xmotion.y);
             break;
         case UnmapNotify:
             CL_Activate(ACT_MINIMIZED);

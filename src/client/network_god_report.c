@@ -20,7 +20,7 @@ the Free Software Foundation; either version 2 of the License, or
  * pseudonym is available.  Passwords, rcon values, tokens, chat, raw
  * userinfo, raw packet payloads, the config and filesystem paths outside the
  * report location are never part of the snapshot at all, so they cannot leak
- * here by accident.
+ * here by accident. Linux route diagnostics include the local next-hop address.
  */
 
 #include "client.h"
@@ -291,6 +291,39 @@ size_t NG_Report_BuildText(char *buf, size_t size,
     if (s->host_source_scan_enabled)
         ng_put(&k, "%-34s %s\n", ru ? "состояние анализа" : "analysis state",
                ng_source_status_text(s->host_source_status, ru));
+#if defined(__linux__)
+    const char *unavailable = ru ? "недоступно" : "unavailable";
+    ng_put(&k, "%-34s %s\n", ru ? "интерфейс маршрута" : "route interface",
+           s->host_route.interface[0] ? s->host_route.interface : unavailable);
+    ng_put(&k, "%-34s %s\n", ru ? "тип интерфейса" : "interface type",
+           s->host_route.kind[0] ? s->host_route.kind : unavailable);
+    ng_put(&k, "%-34s %s\n", ru ? "состояние интерфейса" : "interface state",
+           !s->host_have_link ? unavailable :
+               s->host_link_up ? (ru ? "активен" : "up") : (ru ? "неактивен" : "down"));
+    ng_put(&k, "%-34s %s\n", ru ? "виртуальный интерфейс" : "virtual interface",
+           !s->host_route.have_virtual ? unavailable :
+               s->host_game_route_virtual ? (ru ? "да" : "yes") : (ru ? "нет" : "no"));
+    ng_put(&k, "%-34s ", ru ? "скорость интерфейса" : "interface speed");
+    if (s->host_have_link && s->host_link_mbps >= 0)
+        ng_put(&k, "%d %s\n", s->host_link_mbps, ru ? "Мбит/с" : "Mbit/s");
+    else
+        ng_put(&k, "%s\n", unavailable);
+    ng_put(&k, "%-34s %s\n", ru ? "следующий узел" : "next hop",
+           s->host_have_gateway ? s->host_route.gateway : unavailable);
+    ng_put(&k, "%-34s ", ru ? "до роутера" : "gateway RTT");
+    if (s->host_have_gateway && s->host_gateway_rtt_ms >= 0)
+        ng_put(&k, "%d %s (n=%u)\n", s->host_gateway_rtt_ms, ru ? "мс" : "ms",
+               s->host_gateway_samples);
+    else
+        ng_put(&k, "%s\n", unavailable);
+    ng_put(&k, "%-34s ", ru ? "фоновый трафик интерфейса маршрута"
+                             : "route interface background traffic");
+    if (s->host_have_bytes)
+        ng_put(&k, "%u / %u %s\n", s->host_other_rx_bytes_per_sec / 1024u,
+               s->host_other_tx_bytes_per_sec / 1024u, ru ? "КиБ/с" : "KiB/s");
+    else
+        ng_put(&k, "%s\n", unavailable);
+#else
     if (s->host_have_link)
         ng_put(&k, "%-34s %s, %d Mbit/s\n",
                s->host_traffic_physical_carriers
@@ -313,6 +346,7 @@ size_t NG_Report_BuildText(char *buf, size_t size,
         ng_put(&k, "%-34s %d ms (n=%u)\n",
                ru ? "до роутера" : "gateway RTT",
                s->host_gateway_rtt_ms, s->host_gateway_samples);
+#endif
     if (s->host_traffic_monitor) {
         ng_put(&k, "%-34s %s\n", ru ? "оценка" : "assessment",
                ng_traffic_text(s->host_traffic_state, ru));
@@ -323,12 +357,14 @@ size_t NG_Report_BuildText(char *buf, size_t size,
                s->host_traffic_rx_threshold / 1024u,
                s->host_traffic_tx_threshold / 1024u,
                ru ? "КиБ/с" : "KiB/s");
+#if !defined(__linux__)
         if (s->host_have_bytes)
             ng_put(&k, "%-34s %u / %u %s\n",
                    ru ? "фон загрузка / отдача" : "background receive / transmit",
                    s->host_other_rx_bytes_per_sec / 1024u,
                    s->host_other_tx_bytes_per_sec / 1024u,
                    ru ? "КиБ/с" : "KiB/s");
+#endif
         if (s->host_source_scanned)
             ng_put(&k, "%-34s 0x%X (%s)\n",
                    ru ? "возможные источники" : "possible-source mask",
@@ -562,6 +598,60 @@ size_t NG_Report_BuildJson(char *buf, size_t size,
     ng_json_string(&k, ng_traffic_state_name(s->host_traffic_state));
     ng_put(&k, ", \"traffic_load_level\": ");
     ng_json_string(&k, ng_traffic_load_name(s->host_traffic_load));
+#if defined(__linux__)
+    ng_put(&k, ", \"receive_threshold_bytes_per_sec\": %u, "
+               "\"transmit_threshold_bytes_per_sec\": %u, "
+               "\"physical_carriers\": %s, \"carrier_count\": %u, "
+               "\"game_route_local\": %s, \"have_link\": %s, "
+               "\"wireless\": %s, \"have_gateway\": %s, "
+               "\"traffic_scope\": \"route_interface\", \"route_interface\": ",
+           s->host_traffic_rx_threshold, s->host_traffic_tx_threshold,
+           ng_jbool(s->host_traffic_physical_carriers), s->host_traffic_carrier_count,
+           ng_jbool(s->host_game_route_local), ng_jbool(s->host_have_link),
+           s->host_route.have_wireless ? ng_jbool(s->host_wireless) : "null",
+           ng_jbool(s->host_have_gateway));
+    if (s->host_route.interface[0])
+        ng_json_string(&k, s->host_route.interface);
+    else
+        ng_put(&k, "null");
+    ng_put(&k, ", \"link_type\": ");
+    if (s->host_route.kind[0])
+        ng_json_string(&k, s->host_route.kind);
+    else
+        ng_put(&k, "null");
+    ng_put(&k, ", \"link_up\": %s, \"game_route_virtual\": %s, \"link_mbps\": ",
+           s->host_have_link ? ng_jbool(s->host_link_up) : "null",
+           s->host_route.have_virtual ? ng_jbool(s->host_game_route_virtual) : "null");
+    if (s->host_have_link && s->host_link_mbps >= 0)
+        ng_put(&k, "%d", s->host_link_mbps);
+    else
+        ng_put(&k, "null");
+    ng_put(&k, ", \"gateway_ipv4\": ");
+    if (s->host_have_gateway)
+        ng_json_string(&k, s->host_route.gateway);
+    else
+        ng_put(&k, "null");
+    ng_put(&k, ", \"gateway_rtt_ms\": ");
+    if (s->host_have_gateway && s->host_gateway_rtt_ms >= 0)
+        ng_put(&k, "%d", s->host_gateway_rtt_ms);
+    else
+        ng_put(&k, "null");
+    ng_put(&k, ", \"gateway_samples\": %u, \"interface_rx_bytes\": ",
+           s->host_gateway_samples);
+    if (s->host_have_counters)
+        ng_put(&k, "%llu, \"interface_tx_bytes\": %llu",
+               (unsigned long long)s->host_rx_bytes, (unsigned long long)s->host_tx_bytes);
+    else
+        ng_put(&k, "null, \"interface_tx_bytes\": null");
+    ng_put(&k, ", \"have_bytes\": %s, \"other_rx_bytes_per_sec\": ",
+           ng_jbool(s->host_have_bytes));
+    if (s->host_have_bytes)
+        ng_put(&k, "%u, \"other_tx_bytes_per_sec\": %u",
+               s->host_other_rx_bytes_per_sec, s->host_other_tx_bytes_per_sec);
+    else
+        ng_put(&k, "null, \"other_tx_bytes_per_sec\": null");
+    ng_put(&k, ", \"source_scan_status\": ");
+#else
     ng_put(&k, ", \"receive_threshold_bytes_per_sec\": %u, "
                "\"transmit_threshold_bytes_per_sec\": %u, "
                "\"physical_carriers\": %s, \"carrier_count\": %u, "
@@ -581,6 +671,7 @@ size_t NG_Report_BuildJson(char *buf, size_t size,
            s->host_gateway_rtt_ms, s->host_gateway_samples,
            ng_jbool(s->host_have_bytes),
            s->host_other_rx_bytes_per_sec, s->host_other_tx_bytes_per_sec);
+#endif
     ng_json_string(&k, ng_host_scan_status_name(s->host_source_status));
     ng_put(&k, ", \"source_scanned\": %s, \"possible_source_mask\": %u, "
                "\"traffic_impact\": ",

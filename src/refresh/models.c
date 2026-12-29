@@ -845,10 +845,14 @@ static uint32_t MD5_ParseUint(const char **buffer, uint32_t min_v, uint32_t max_
     char *token = COM_Parse(buffer);
     char *endptr;
 
+    const char *digits = token;
+    while (Q_isspace(*digits))
+        digits++;
+    errno = 0;
     unsigned long v = strtoul(token, &endptr, 10);
-    if (endptr == token || *endptr)
+    if (*digits == '-' || endptr == token || *endptr)
         MD5_ParseError(va("Expected uint, got \"%s\"", Com_MakePrintable(token)));
-    if (v < min_v || v > max_v)
+    if (errno == ERANGE || v < min_v || v > max_v)
         MD5_ParseError(va("Value out of range: %lu", v));
 
     return v;
@@ -859,10 +863,11 @@ static int32_t MD5_ParseInt(const char **buffer, int32_t min_v, int32_t max_v)
     char *token = COM_Parse(buffer);
     char *endptr;
 
+    errno = 0;
     long v = strtol(token, &endptr, 10);
     if (endptr == token || *endptr)
         MD5_ParseError(va("Expected int, got \"%s\"", Com_MakePrintable(token)));
-    if (v < min_v || v > max_v)
+    if (errno == ERANGE || v < min_v || v > max_v)
         MD5_ParseError(va("Value out of range: %ld", v));
 
     return v;

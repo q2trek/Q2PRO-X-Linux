@@ -33,6 +33,7 @@ static cb_query_t cb_query;
 #include "cvar_browser_state.h"
 #include "q2prox_cvar_info.h"
 #include "client/ru_input.h"
+#include "client/q2prox_feature.h"
 #include "common/q2prox_cmd_catalog.h"
 #include "scr_oled.h"
 #include "interface_font.h"
@@ -1451,6 +1452,11 @@ static bool cb_faq_match_field(const char *s)
     return false;
 }
 
+static bool cb_faq_hidden(const cb_faq_t *faq)
+{
+    return !strcmp(faq->id, "setup.client_updates") && Q2PROX_NameHidden("client_update");
+}
+
 static bool cb_faq_matches(const cb_faq_t *faq)
 {
     if (!cb_search_len) return true;
@@ -1468,12 +1474,14 @@ static bool cb_faq_matches(const cb_faq_t *faq)
 static void cb_rebuild_faq(void)
 {
     cb_cmd_rows_count = cb_cmd_leaf_shown = 0;
-    cb_cmd_leaf_total = q_countof(cb_faq_items);
+    cb_cmd_leaf_total = 0;
     cb_selected = -1;
-    for (int g = 0; !cb_menu_pick && g < q_countof(cb_faq_categories); g++) {
+    for (int g = 0; g < q_countof(cb_faq_categories); g++) {
         bool header = false;
         for (int i = 0; i < q_countof(cb_faq_items); i++) {
-            if (cb_faq_items[i].category != g || !cb_faq_matches(&cb_faq_items[i])) continue;
+            if (cb_faq_items[i].category != g || cb_faq_hidden(&cb_faq_items[i])) continue;
+            cb_cmd_leaf_total++;
+            if (cb_menu_pick || !cb_faq_matches(&cb_faq_items[i])) continue;
             cb_cmd_leaf_shown++;
             if (!header) {
                 cb_cmd_emit_row(CB_CMD_PROV_FAQ, CB_CMD_ROW_GROUP, g);
@@ -1537,7 +1545,8 @@ static void cb_rebuild_sorted_all(void)
             cb_sorted[count++] = -(2*i+2);
     if (cb_search_len && !cb_menu_pick)
         for (int i = 0; i < q_countof(cb_faq_items); i++)
-            if (cb_faq_matches(&cb_faq_items[i])) cb_sorted[count++] = cb_entries_count + i;
+            if (!cb_faq_hidden(&cb_faq_items[i]) && cb_faq_matches(&cb_faq_items[i]))
+                cb_sorted[count++] = cb_entries_count + i;
     qsort(cb_sorted, count, sizeof(*cb_sorted), cb_cmp_all);
     cb_num_sorted = count;
     cb_selected = count ? 0 : -1;
@@ -2682,12 +2691,16 @@ static int cb_draw_faq_detail(const cb_faq_t *faq, int x, int y, int width, int 
         {"Shortcuts", "Быстрые команды"}, {"Menu pages", "Страницы меню"}
     };
     for (int kind = 0; kind < FAQ_LINK_TYPES; kind++) {
-        const char *const *link = faq->links[kind];
-        if (!*link) continue;
-        cb_set_color(MenuColors_Get(MENU_COLOR_WINDOW_TEXT, MakeColor(225, 225, 225, 255)));
-        y = cb_draw_wrapped(x, y, width, labels[kind][cb_lang_is_ru()], font);
-        cb_set_color(MenuColors_Get(MENU_COLOR_WINDOW_ACCENT, MakeColor(154, 207, 245, 255)));
-        for (; *link; link++) {
+        bool header = false;
+        for (const char *const *link = faq->links[kind]; *link; link++) {
+            if (kind == FAQ_QUICK ? Q2PROX_QuickCommand_Hidden(*link) : Q2PROX_NameHidden(*link))
+                continue;
+            if (!header) {
+                cb_set_color(MenuColors_Get(MENU_COLOR_WINDOW_TEXT, MakeColor(225, 225, 225, 255)));
+                y = cb_draw_wrapped(x, y, width, labels[kind][cb_lang_is_ru()], font);
+                cb_set_color(MenuColors_Get(MENU_COLOR_WINDOW_ACCENT, MakeColor(154, 207, 245, 255)));
+                header = true;
+            }
             int top = y;
             const char *label = cb_faq_link_label(kind, *link);
             y = cb_draw_wrapped(x, y, width, label, font);
@@ -2697,7 +2710,7 @@ static int cb_draw_faq_detail(const cb_faq_t *faq, int x, int y, int width, int 
                     max(top, cb_detail_y), min(y, cb_detail_y + cb_detail_pane_h)};
             }
         }
-        y += gap;
+        if (header) y += gap;
     }
     return y;
 }
@@ -4094,6 +4107,10 @@ bool CB_WantsConsoleOnTop(void)
      * normal startup browser-over-console behaviour intact. */
     if (cb_console_on_top && !(cls.key_dest & KEY_CONSOLE))
         cb_console_on_top = false;
+#ifndef _WIN32
+    if (Key_TextEventsActive() && Con_IsInteractive())
+        return true;
+#endif
     return cb_console_on_top;
 }
 
@@ -4387,18 +4404,9 @@ bool CB_KeyEvent(int key, bool down)
          * event path runs (same fix as modhelp / serverbrowser). The
          * search field is always focused while the overlay is open, so
          * every printable key goes straight into the buffer.
-         *
-         * Q2PRO-X 2026-04-28 Phase 2: skip this scancode-derived synth
-         * when the Win32 Unicode text-event path is live — CB_TextEvent
-         * is already feeding the search field via Key_TextEvent and we
-         * must not double-insert.  Without this guard pressing `a`
-         * would land twice (one ASCII byte from synth + one from
-         * WM_CHAR). */
-#ifdef _WIN32
-        extern bool Q2PROX_Win32_TextEventsActive(void);
-        if (Q2PROX_Win32_TextEventsActive())
+         * If the driver sends text events, CB_TextEvent handles insertion. */
+        if (Key_TextEventsActive())
             return true;
-#endif
         if (key >= 32 && key < 127) {
             int ch = key;
             if (Key_IsDown(K_SHIFT)) {
@@ -4786,15 +4794,8 @@ bool CB_CharEvent(int ch)
         return false;
     if (ch < 32 || ch > 126)
         return false;
-#ifdef _WIN32
-    /* Win32 Unicode WM_CHAR pipeline is the canonical text source when
-     * active.  Letting the legacy scancode synth also feed CB_CharEvent
-     * would double-insert ASCII (a press of `a` arrives once via
-     * Key_TextEvent("a") and again via the synth path).  Drop here. */
-    extern bool Q2PROX_Win32_TextEventsActive(void);
-    if (Q2PROX_Win32_TextEventsActive())
+    if (Key_TextEventsActive())
         return true;
-#endif
     if (cb_search_all_sel) {
         /* Select-all active — typed char replaces the entire search text. */
         cb_search_all_sel = false;

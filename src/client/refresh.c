@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 
 #include "client.h"
+#include "client/q2prox_feature.h"
 #include "cvar_browser.h"
 #include "demo_browser.h"
 #include "serverbrowser.h"
@@ -95,6 +96,8 @@ static unsigned shader_dependencies(const shader_cvar_proposal_t *p)
 {
     unsigned required = 0;
     for (size_t i = 0; i < q_countof(shader_features); i++) {
+        if (Q2PROX_NameHidden(shader_features[i].name))
+            continue;
         float v = shader_dependency_value(shader_features[i].name,
             shader_features[i].initial, shader_features[i].integer, p);
         if (shader_features[i].greater ? v > shader_features[i].neutral
@@ -370,12 +373,14 @@ void VID_RequestModeChange(void)
 
 void VID_ToggleFullscreen(void)
 {
+    bool sdl = vid && !strcmp(vid->name, "sdl");
+
     // Q2PRO-X: Alt+Enter toggles vid_windowed (0 ↔ 1).
     // The fullscreen type (desktop or exclusive) is determined by
     // vid_fullscreen_type, which stays stable across toggles.
     // The changed handler on vid_windowed syncs the legacy transport
     // cvars (vid_fullscreen, vid_desktop_fullscreen, vid_geometry).
-    cvar_t *vw = Cvar_FindVar("vid_windowed");
+    cvar_t *vw = sdl ? NULL : Cvar_FindVar("vid_windowed");
     if (vw) {
         int next = vw->integer ? 0 : 1;
 
@@ -388,7 +393,7 @@ void VID_ToggleFullscreen(void)
     }
 
     // Fallback: toggle desktop FS.
-    cvar_t *dfs = Cvar_FindVar("vid_desktop_fullscreen");
+    cvar_t *dfs = sdl ? NULL : Cvar_FindVar("vid_desktop_fullscreen");
     if (dfs) {
         Cvar_Set("vid_desktop_fullscreen", dfs->integer ? "0" : "1");
         Cbuf_AddText(&cmd_buffer, "vid_restart\n");

@@ -18,43 +18,44 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 // q2prox_modscan.c -- Q2PRO-X mod discovery scanner + cache.
 //
-// Scans first-level mod folders under the game-DLL loader roots (sys_homedir when
-// set, then sys_libdir; sys_basedir is intentionally NOT a loader root) for a
-// Quake II game DLL, mirroring the SV game-DLL loader search order in
-// src/server/game.c (SV_InitGameProgs / SV_TryLoadGame32Bridge_):
-//   1. <root>/<folder>/q2pro-x/game<CPU><suffix>   (native 64-bit, preferred)
-//   2. <root>/<folder>/game<CPU><suffix>
-//   3. <root>/<folder>/q2pro-x/gamex86.dll         (legacy 32-bit -> bridge)
-//   4. <root>/<folder>/gamex86.dll
-// Native wins over the 32-bit bridge fallback. The PE machine word is read off
-// disk (Sys_GetPEMachine) without loading the DLL — never LoadLibrary, never
-// start the bridge helper, just for the menu.
-//
-// Results are cached in baseq2/q2pro-x/mods_cache.dat so repeated startups skip
-// the expensive content hash when a DLL's size+mtime are unchanged. Cache format
-// is a documented, structured tab-separated line record (no JSON writer exists in
-// this tree; the only JSON helper is a read-only parser in the renderer module).
+// Scans first-level mod folders in the game library roots (homedir, then libdir).
+// Windows probes PE headers and can list legacy DLLs for the Win64 bridge.
+// Linux probes the ELF header of the file SV_LoadGameLibrary would try per root.
+// The scanner never loads libraries. Hashes are cached in mods_cache.dat.
 
 #include "client.h"
 #include "client/q2prox_modscan.h"
 #include "system/system.h"
 #include "common/mdfour.h"
 
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
+
 #define MODSCAN_MAX_MODS    256
 #define MODSCAN_CACHE_PATH  "q2pro-x/mods_cache.dat"   /* under baseq2 (FS_PATH_BASE) */
 #define MODSCAN_CACHE_MAGIC "Q2PROX_MODSCAN"
 #define MODSCAN_CACHE_VER   1
+#ifdef __linux__
+#define MODSCAN_KEY_SIZE    (MAX_OSPATH + 80)
+#else
+#define MODSCAN_KEY_SIZE    256
+#endif
+#define MODSCAN_ROW_SIZE    (MODSCAN_KEY_SIZE + 256)
 
 /* full internal record (cache columns) */
 typedef struct {
     char          folder[64];
     q2x_modkind_t kind;
-    char          dll_rel[256];   /* "<folder>/.../gameXXX.dll" relative to its root */
+    char          path_key[MODSCAN_KEY_SIZE];
+#ifdef __linux__
+    char          root[MAX_OSPATH];
+    char          path[MAX_OSPATH];
+#endif
     int64_t       size;
     int64_t       mtime;
     char          hash[33];       /* md4 hex (32) + NUL */
     char          display[96];
-    bool          present;        /* found on this scan */
 } modscan_entry_t;
 
 static cvar_t          *cl_q2prox_modscan;
@@ -80,10 +81,20 @@ static const char *modscan_native_name(void)
     return "game" CPUSTRING LIBSUFFIX;   /* e.g. gamex86_64.dll */
 }
 
+static bool modscan_same_path(const char *a, const char *b)
+{
+#ifdef __linux__
+    return !strcmp(a, b);
+#else
+    return !Q_stricmp(a, b);
+#endif
+}
+
+#ifndef __linux__
 static bool modscan_folder_known(const char (*names)[64], int n, const char *name)
 {
     for (int i = 0; i < n; i++)
-        if (!Q_stricmp(names[i], name))
+        if (modscan_same_path(names[i], name))
             return true;
     return false;
 }
@@ -111,72 +122,95 @@ static void modscan_collect_dirs(const char *root, char names[][64], int *n, int
     }
     Z_Free(list.files);
 }
+#endif
 
-/* probe one candidate DLL path; returns its PE machine (0 if absent) */
+#ifdef _WIN32
 static unsigned modscan_probe_path(const char *abs)
 {
     if (os_access(abs, R_OK) != 0)
         return 0;
     return Sys_GetPEMachine(abs);
 }
+#else
+static FILE *modscan_probe_path(const char *abs, Q_STATBUF *stamp)
+{
+    int fd = open(abs, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return NULL;
 
-/* find the best game DLL for `folder` across the roots, mirroring the loader
- * order. Fills out_rel (relative to root) + out_abs; returns the kind. */
+    FILE *file = NULL;
+    if (fstat(fd, stamp) == 0 && S_ISREG(stamp->st_mode) && stamp->st_nlink && Sys_IsGameELF(fd))
+        file = fdopen(fd, "rb");
+    if (!file)
+        close(fd);
+    return file;
+}
+#endif
+
+/* Find the game library across the loader roots. */
 static q2x_modkind_t modscan_detect(const char *folder,
-                                    const char *const *roots, int nroots,
-                                    char *out_rel, size_t rel_size,
-                                    char *out_abs, size_t abs_size)
+                                   const char *const *roots, int nroots,
+                                   const char **out_root,
+                                   char abs[MAX_OSPATH], FILE **out_file,
+                                   Q_STATBUF *stamp q_unused)
 {
     const char *nat = modscan_native_name();
     const char *suffixes[2] = { "q2pro-x" PATH_SEP_STRING, "" };  /* q2pro-x/ first */
+    *out_file = NULL;
 
     /* pass 1: native 64-bit (preferred) */
     for (int r = 0; r < nroots; r++) {
         for (int s = 0; s < 2; s++) {
-            char abs[MAX_OSPATH];
-            if (Q_concat(abs, sizeof(abs), roots[r], PATH_SEP_STRING, folder,
-                         PATH_SEP_STRING, suffixes[s], nat) >= sizeof(abs))
+            if (Q_concat(abs, MAX_OSPATH, roots[r], PATH_SEP_STRING, folder,
+                         PATH_SEP_STRING, suffixes[s], nat) >= MAX_OSPATH)
                 continue;
-            if (modscan_probe_path(abs) == SYS_PE_MACHINE_AMD64) {
-                Q_concat(out_rel, rel_size, folder, PATH_SEP_STRING, suffixes[s], nat);
-                Q_strlcpy(out_abs, abs, abs_size);
-                return Q2X_MOD_NATIVE64;
-            }
+#ifdef _WIN32
+            if (modscan_probe_path(abs) != SYS_PE_MACHINE_AMD64)
+                continue;
+#else
+            if (os_access(abs, X_OK) != 0)
+                continue;
+            // SV_LoadGameLibrary tries only the first executable path in a root.
+            *out_file = modscan_probe_path(abs, stamp);
+            if (!*out_file)
+                break;
+#endif
+            *out_root = roots[r];
+            return Q2X_MOD_NATIVE64;
         }
     }
 
+#ifdef _WIN32
     /* pass 2: legacy 32-bit (bridge) */
     for (int r = 0; r < nroots; r++) {
         for (int s = 0; s < 2; s++) {
-            char abs[MAX_OSPATH];
-            if (Q_concat(abs, sizeof(abs), roots[r], PATH_SEP_STRING, folder,
-                         PATH_SEP_STRING, suffixes[s], "gamex86" LIBSUFFIX) >= sizeof(abs))
+            if (Q_concat(abs, MAX_OSPATH, roots[r], PATH_SEP_STRING, folder,
+                         PATH_SEP_STRING, suffixes[s], "gamex86" LIBSUFFIX) >= MAX_OSPATH)
                 continue;
             if (modscan_probe_path(abs) == SYS_PE_MACHINE_I386) {
-                Q_concat(out_rel, rel_size, folder, PATH_SEP_STRING, suffixes[s], "gamex86" LIBSUFFIX);
-                Q_strlcpy(out_abs, abs, abs_size);
+                *out_root = roots[r];
                 return Q2X_MOD_BRIDGE32;
             }
         }
     }
+#endif
 
     return Q2X_MOD_NONE;
 }
 
-/* md4 hash of the file at absolute path `abs` -> 32-char hex (cheap, ~1MB). */
-static bool modscan_hash_file(const char *abs, char out_hex[33])
+/* md4 of the open file -> 32-char hex. */
+static bool modscan_hash_stream(FILE *fp, char out_hex[33])
 {
-    FILE *fp = fopen(abs, "rb");
-    if (!fp)
-        return false;
-
     mdfour_t md;
     mdfour_begin(&md);
     uint8_t buf[8192];
     size_t got;
     while ((got = fread(buf, 1, sizeof(buf), fp)) > 0)
         mdfour_update(&md, buf, got);
-    fclose(fp);
+#ifdef __linux__
+    if (ferror(fp))
+        return false;
+#endif
 
     uint8_t digest[16];
     mdfour_result(&md, digest);
@@ -186,11 +220,10 @@ static bool modscan_hash_file(const char *abs, char out_hex[33])
     return true;
 }
 
-/* find a cached record with matching folder + dll_rel (the selected DLL) */
-static const modscan_entry_t *modscan_cache_find(const char *folder, const char *dll_rel)
+static const modscan_entry_t *modscan_cache_find(const char *folder, const char *path_key)
 {
     for (int i = 0; i < ms_cache_count; i++)
-        if (!Q_stricmp(ms_cache[i].folder, folder) && !strcmp(ms_cache[i].dll_rel, dll_rel))
+        if (modscan_same_path(ms_cache[i].folder, folder) && !strcmp(ms_cache[i].path_key, path_key))
             return &ms_cache[i];
     return NULL;
 }
@@ -198,7 +231,8 @@ static const modscan_entry_t *modscan_cache_find(const char *folder, const char 
 // ------------------------------------------------------------------
 // cache file (structured, tab-separated, one record per line)
 //   line 0: "Q2PROX_MODSCAN<TAB>1"
-//   record: folder \t kind \t dll_rel \t size \t mtime \t hash \t display
+//   record: folder \t kind \t path_key \t size \t mtime \t hash \t display
+// Linux extends the path key with the selected root and file identity.
 // values are paths/names/ints/hex/folder-derived text; any control char or TAB
 // in a value is replaced with a space when written, so a record is exactly one
 // line with fixed field count.
@@ -225,19 +259,23 @@ static void modscan_sanitize(const char *in, char *out, size_t size)
 
 static void modscan_cache_save(void)
 {
-    char buf[MODSCAN_MAX_MODS * 512];
+    char buf[MODSCAN_MAX_MODS * MODSCAN_ROW_SIZE];
     size_t len = 0;
 
     len += Q_scnprintf(buf + len, sizeof(buf) - len, "%s\t%d\n",
                        MODSCAN_CACHE_MAGIC, MODSCAN_CACHE_VER);
 
-    for (int i = 0; i < ms_count && len < sizeof(buf) - 512; i++) {
+    for (int i = 0; i < ms_count && len < sizeof(buf) - MODSCAN_ROW_SIZE; i++) {
         modscan_entry_t *m = &ms_mods[i];
+#ifdef __linux__
+        if (!m->path_key[0] || strpbrk(m->root, "\t\r\n"))
+            continue;
+#endif
         char disp[96];
         modscan_sanitize(m->display, disp, sizeof(disp));
         len += Q_scnprintf(buf + len, sizeof(buf) - len,
                            "%s\t%d\t%s\t%" PRId64 "\t%" PRId64 "\t%s\t%s\n",
-                           m->folder, (int)m->kind, m->dll_rel,
+                           m->folder, (int)m->kind, m->path_key,
                            m->size, m->mtime, m->hash[0] ? m->hash : "-", disp);
     }
 
@@ -274,7 +312,7 @@ static void modscan_cache_load(void)
             first = false;   /* magic/version header line — accept leniently */
         } else if (line[0] && ms_cache_count < MODSCAN_MAX_MODS) {
             modscan_entry_t *m = &ms_cache[ms_cache_count];
-            char fields[7][256];
+            char fields[7][MODSCAN_KEY_SIZE];
             int nf = 0;
             const char *s = line;
             while (nf < 7) {
@@ -291,7 +329,7 @@ static void modscan_cache_load(void)
                 memset(m, 0, sizeof(*m));
                 Q_strlcpy(m->folder, fields[0], sizeof(m->folder));
                 m->kind = (q2x_modkind_t)atoi(fields[1]);
-                Q_strlcpy(m->dll_rel, fields[2], sizeof(m->dll_rel));
+                Q_strlcpy(m->path_key, fields[2], sizeof(m->path_key));
                 m->size  = strtoll(fields[3], NULL, 10);
                 m->mtime = strtoll(fields[4], NULL, 10);
                 Q_strlcpy(m->hash, fields[5], sizeof(m->hash));
@@ -301,7 +339,7 @@ static void modscan_cache_load(void)
             }
         }
 
-        if (p[i + 1] == 0 && i + 1 >= len)
+        if (i == len)
             break;
         line = &p[i + 1];
     }
@@ -312,6 +350,137 @@ static void modscan_cache_load(void)
 // ------------------------------------------------------------------
 // scan
 // ------------------------------------------------------------------
+
+static bool modscan_read_entry(modscan_entry_t *m, const char *root, const char *abs,
+                               FILE *file, const Q_STATBUF *stamp q_unused)
+{
+#ifdef __linux__
+    Q_strlcpy(m->root, root, sizeof(m->root));
+    Q_strlcpy(m->path, abs, sizeof(m->path));
+    m->size  = (int64_t)stamp->st_size;
+    m->mtime = (int64_t)stamp->st_mtime;
+    // A replacement may preserve size and mtime, even in the same root.
+    Q_snprintf(m->path_key, sizeof(m->path_key), "@%ju:%ju:%jd:%ld:%ld:%s",
+               (uintmax_t)stamp->st_dev, (uintmax_t)stamp->st_ino,
+               (intmax_t)stamp->st_ctim.tv_sec, stamp->st_ctim.tv_nsec, stamp->st_mtim.tv_nsec, abs);
+#else
+    Q_STATBUF st;
+    Q_strlcpy(m->path_key, abs + strlen(root) + 1, sizeof(m->path_key));
+    if (os_stat(abs, &st) == 0) {
+        m->size  = (int64_t)st.st_size;
+        m->mtime = (int64_t)st.st_mtime;
+    }
+#endif
+
+    /* fast path: unchanged size+mtime -> reuse cached hash, skip rehash */
+    const modscan_entry_t *c = modscan_cache_find(m->folder, m->path_key);
+    if (c && c->size == m->size && c->mtime == m->mtime && c->hash[0] && c->hash[0] != '-') {
+        Q_strlcpy(m->hash, c->hash, sizeof(m->hash));
+        if (c->display[0]) Q_strlcpy(m->display, c->display, sizeof(m->display));
+        ms_stat_hits++;
+    } else {
+        ms_stat_misses++;
+#ifdef __linux__
+        if (!modscan_hash_stream(file, m->hash))
+            return false;
+#else
+        file = fopen(abs, "rb");
+        if (file) {
+            modscan_hash_stream(file, m->hash);
+            fclose(file);
+        }
+#endif
+    }
+
+#ifdef __linux__
+    // The path can change while the opened file still has the same metadata.
+    Q_STATBUF after;
+    return stat(abs, &after) == 0 &&
+           stamp->st_dev == after.st_dev && stamp->st_ino == after.st_ino &&
+           stamp->st_size == after.st_size &&
+           stamp->st_mtim.tv_sec == after.st_mtim.tv_sec && stamp->st_mtim.tv_nsec == after.st_mtim.tv_nsec &&
+           stamp->st_ctim.tv_sec == after.st_ctim.tv_sec && stamp->st_ctim.tv_nsec == after.st_ctim.tv_nsec;
+#else
+    return true;
+#endif
+}
+
+static void modscan_scan_folder(const char *folder, const char *const *roots, int nroots)
+{
+    if (!Q_stricmp(folder, BASEGAME))
+        return;   /* baseq2 is the synthetic row 0, never a discovered mod */
+
+    ms_stat_folders++;
+
+    const char *root;
+    char abs[MAX_OSPATH];
+    FILE *file;
+    Q_STATBUF stamp;
+    q2x_modkind_t kind = modscan_detect(folder, roots, nroots, &root, abs, &file, &stamp);
+    if (kind == Q2X_MOD_NONE) {
+        ms_stat_skipped++;
+        return;   /* folder without a game DLL is not a mod */
+    }
+
+    modscan_entry_t *m = &ms_mods[ms_count];
+    memset(m, 0, sizeof(*m));
+    Q_strlcpy(m->folder, folder, sizeof(m->folder));
+    m->kind = kind;
+    Q_strlcpy(m->display, folder, sizeof(m->display));
+
+    bool valid = modscan_read_entry(m, root, abs, file, &stamp);
+    if (file)
+        fclose(file);
+    if (!valid) {
+        ms_stat_skipped++;
+        return;
+    }
+
+    modscan_rstrip(m->display);   /* heal legacy padded display from old caches */
+    if (!m->display[0])
+        Q_strlcpy(m->display, m->folder, sizeof(m->display));
+
+    if (kind == Q2X_MOD_NATIVE64) ms_stat_native++;
+    else                          ms_stat_bridge++;
+    ms_count++;
+}
+
+#ifdef __linux__
+static void modscan_scan_dirs(const char *const *roots, int nroots)
+{
+    listfiles_t dirs[2] = { 0 };
+    for (int r = 0; r < nroots; r++) {
+        listfiles_t *list = &dirs[r];
+        list->flags = FS_SEARCH_DIRSONLY;
+        list->baselen = strlen(roots[r]) + 1;
+        Sys_ListFiles_r(list, roots[r], 0);
+
+        for (int i = 0; i < list->count && ms_count < MODSCAN_MAX_MODS; i++) {
+            const char *name = list->files[i];
+            if (!COM_IsPath(name) || !Q_stricmp(name, "q2pro-x") ||
+                strlen(name) >= sizeof(ms_mods[0].folder))
+                continue;
+            if (r && dirs[0].count &&
+                bsearch(&list->files[i], dirs[0].files, dirs[0].count,
+                        sizeof(list->files[0]), SortStrcmp))
+                continue;
+            modscan_scan_folder(name, roots, nroots);
+        }
+
+        if (ms_count == MODSCAN_MAX_MODS)
+            break;
+        // Keep discovery order and sort only for detecting duplicates in the next root.
+        if (!r && nroots > 1 && list->count > 1)
+            qsort(list->files, list->count, sizeof(list->files[0]), SortStrcmp);
+    }
+
+    for (int r = 0; r < nroots; r++) {
+        for (int i = 0; i < dirs[r].count; i++)
+            Z_Free(dirs[r].files[i]);
+        Z_Free(dirs[r].files);
+    }
+}
+#endif
 
 void CL_ModScan_Refresh(bool force)
 {
@@ -338,63 +507,21 @@ void CL_ModScan_Refresh(bool force)
         if (!cand[i] || !cand[i][0]) continue;
         bool dup = false;
         for (int j = 0; j < nroots; j++)
-            if (!Q_stricmp(roots[j], cand[i])) { dup = true; break; }
+            if (modscan_same_path(roots[j], cand[i])) { dup = true; break; }
         if (!dup) roots[nroots++] = cand[i];
     }
 
-    /* enumerate first-level folders across all roots */
+#ifndef __linux__
     static char folders[MODSCAN_MAX_MODS][64];
     int nfolders = 0;
     for (int r = 0; r < nroots; r++)
         modscan_collect_dirs(roots[r], folders, &nfolders, MODSCAN_MAX_MODS);
 
-    for (int i = 0; i < nfolders && ms_count < MODSCAN_MAX_MODS; i++) {
-        if (!Q_stricmp(folders[i], BASEGAME))
-            continue;   /* baseq2 is the synthetic row 0, never a discovered mod */
-
-        ms_stat_folders++;
-
-        char rel[256], abs[MAX_OSPATH];
-        q2x_modkind_t kind = modscan_detect(folders[i], roots, nroots,
-                                            rel, sizeof(rel), abs, sizeof(abs));
-        if (kind == Q2X_MOD_NONE) {
-            ms_stat_skipped++;
-            continue;   /* folder without a game DLL is not a mod */
-        }
-
-        modscan_entry_t *m = &ms_mods[ms_count];
-        memset(m, 0, sizeof(*m));
-        Q_strlcpy(m->folder, folders[i], sizeof(m->folder));
-        m->kind = kind;
-        Q_strlcpy(m->dll_rel, rel, sizeof(m->dll_rel));
-        Q_strlcpy(m->display, folders[i], sizeof(m->display));
-        m->present = true;
-
-        Q_STATBUF st;
-        if (os_stat(abs, &st) == 0) {
-            m->size  = (int64_t)st.st_size;
-            m->mtime = (int64_t)st.st_mtime;
-        }
-
-        /* fast path: unchanged size+mtime -> reuse cached hash, skip rehash */
-        const modscan_entry_t *c = modscan_cache_find(m->folder, m->dll_rel);
-        if (c && c->size == m->size && c->mtime == m->mtime && c->hash[0] && c->hash[0] != '-') {
-            Q_strlcpy(m->hash, c->hash, sizeof(m->hash));
-            if (c->display[0]) Q_strlcpy(m->display, c->display, sizeof(m->display));
-            ms_stat_hits++;
-        } else {
-            modscan_hash_file(abs, m->hash);
-            ms_stat_misses++;
-        }
-
-        modscan_rstrip(m->display);   /* heal legacy padded display from old caches */
-        if (!m->display[0])
-            Q_strlcpy(m->display, m->folder, sizeof(m->display));
-
-        if (kind == Q2X_MOD_NATIVE64) ms_stat_native++;
-        else                          ms_stat_bridge++;
-        ms_count++;
-    }
+    for (int i = 0; i < nfolders; i++)
+        modscan_scan_folder(folders[i], roots, nroots);
+#else
+    modscan_scan_dirs(roots, nroots);
+#endif
 
     modscan_cache_save();
     /* refresh the in-memory cache snapshot so a later in-session refresh hits */
@@ -450,10 +577,16 @@ static void modscan_info_f(void)
     Com_Printf("mods found    : %d  (native64 %d, bridge32 %d)\n",
                ms_count, ms_stat_native, ms_stat_bridge);
     Com_Printf("cache hits/miss: %d / %d\n", ms_stat_hits, ms_stat_misses);
-    for (int i = 0; i < ms_count; i++)
-        Com_Printf("  %-20s %-9s %s\n", ms_mods[i].folder,
-                   ms_mods[i].kind == Q2X_MOD_NATIVE64 ? "native64" : "bridge32",
-                   ms_mods[i].dll_rel);
+    for (int i = 0; i < ms_count; i++) {
+        const modscan_entry_t *m = &ms_mods[i];
+#ifdef __linux__
+        Com_Printf("  %-20s native    root=%s path=%s md4=%s\n",
+                   m->folder, m->root, m->path, m->hash);
+#else
+        Com_Printf("  %-20s %-9s %s\n", m->folder,
+                   m->kind == Q2X_MOD_NATIVE64 ? "native64" : "bridge32", m->path_key);
+#endif
+    }
 }
 
 static void modscan_refresh_f(void)

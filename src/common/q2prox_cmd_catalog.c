@@ -860,24 +860,46 @@ typedef struct {
 #define CMDREF_COUNT    q_countof(cmdref)
 #define CMDHINT_COUNT   q_countof(cmdhint)
 
-int Q2PX_CmdCatalog_Count(void)
-{
-    return (int)(CMDCAT_COUNT + CMDREF_COUNT);
-}
+static bool (*cmdcat_hidden)(const char *name);
+static const q2px_cmdcat_entry_t *cmdcat_visible[CMDCAT_COUNT + CMDREF_COUNT];
+static int cmdcat_visible_count;
 
-const q2px_cmdcat_entry_t *Q2PX_CmdCatalog_Get(int index)
+static const q2px_cmdcat_entry_t *cmdcat_unfiltered(int index)
 {
-    if (index < 0 || index >= (int)(CMDCAT_COUNT + CMDREF_COUNT))
-        return NULL;
     if (index < (int)CMDCAT_COUNT)
         return &cmdcat[index];
     return &cmdref[index - (int)CMDCAT_COUNT];
 }
 
+void Q2PX_CmdCatalog_SetHiddenFilter(bool (*hidden)(const char *name))
+{
+    cmdcat_hidden = hidden;
+    cmdcat_visible_count = 0;
+    if (!hidden)
+        return;
+    for (int i = 0; i < (int)(CMDCAT_COUNT + CMDREF_COUNT); i++) {
+        const q2px_cmdcat_entry_t *entry = cmdcat_unfiltered(i);
+        if (!hidden(entry->name))
+            cmdcat_visible[cmdcat_visible_count++] = entry;
+    }
+}
+
+int Q2PX_CmdCatalog_Count(void)
+{
+    return cmdcat_hidden ? cmdcat_visible_count : (int)(CMDCAT_COUNT + CMDREF_COUNT);
+}
+
+const q2px_cmdcat_entry_t *Q2PX_CmdCatalog_Get(int index)
+{
+    if (index < 0 || index >= Q2PX_CmdCatalog_Count())
+        return NULL;
+    return cmdcat_hidden ? cmdcat_visible[index] : cmdcat_unfiltered(index);
+}
+
 bool Q2PX_CmdCatalog_Describe(const char *name, bool ru,
                               const char **desc, const char **usage)
 {
-    if (!name || !name[0])
+    if (!name || !name[0] || (cmdcat_hidden && cmdcat_hidden(name)))
         return false;
     for (int i = 0; i < Q2PX_CmdCatalog_Count(); i++) {
         const q2px_cmdcat_entry_t *e = Q2PX_CmdCatalog_Get(i);

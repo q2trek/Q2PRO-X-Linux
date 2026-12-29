@@ -2281,6 +2281,20 @@ static bool qa_token_equals(const char *a, size_t alen, const char *b)
     return true;
 }
 
+static bool qa_has_alias(const char *tok, size_t toklen, const char *const *aliases)
+{
+    for (int i = 0; aliases && aliases[i]; i++)
+        if (qa_token_equals(tok, toklen, aliases[i]))
+            return true;
+    return false;
+}
+
+static bool qa_hidden(const q2prox_quick_command_t *command)
+{
+    return Cmd_ActionHidden(command->console_action) ||
+        (command->browser_action && Cmd_ActionHidden(command->browser_action));
+}
+
 static void enqueue_quick_command(const quick_command_internal_t *qi)
 {
     const char *cmd=qi->pub.console_action;
@@ -2331,20 +2345,17 @@ bool Q2PROX_QuickAlias_Try(const char *line)
 
     for (int i = 0; i < QUICK_COMMAND_COUNT; i++) {
         const quick_command_internal_t *qi = &quick_commands[i];
-        if (qi->en_aliases) {
-            for (int j = 0; qi->en_aliases[j]; j++)
-                if (qa_token_equals(tok, toklen, qi->en_aliases[j])) {
-                    enqueue_quick_command(qi);
-                    return true;
-                }
+        if (!qa_has_alias(tok, toklen, qi->en_aliases) &&
+            !qa_has_alias(tok, toklen, qi->cp1251_aliases))
+            continue;
+        if (qa_hidden(&qi->pub)) {
+            char spelling[MAX_STRING_CHARS];
+            Q2PROX_Cp1251ToUtf8(va("/%.*s", (int)toklen, tok), spelling, sizeof(spelling));
+            Cmd_PrintUnavailable(spelling);
+        } else {
+            enqueue_quick_command(qi);
         }
-        if (qi->cp1251_aliases) {
-            for (int j = 0; qi->cp1251_aliases[j]; j++)
-                if (qa_token_equals(tok, toklen, qi->cp1251_aliases[j])) {
-                    enqueue_quick_command(qi);
-                    return true;
-                }
-        }
+        return true;
     }
     return false;
 }
@@ -2405,6 +2416,8 @@ void Q2PROX_QuickCommand_g(genctx_t *ctx)
 
     for (int i = 0; i < QUICK_COMMAND_COUNT; i++) {
         const quick_command_internal_t *qi = &quick_commands[i];
+        if (qa_hidden(&qi->pub))
+            continue;
 
         const char *const *groups[2] = { qi->en_aliases, qi->cp1251_aliases };
         for (int g = 0; g < 2; g++) {
@@ -2438,16 +2451,33 @@ void Q2PROX_QuickCommand_g(genctx_t *ctx)
 /* for the lifetime of the process — the table is static const. */
 /* ============================================================ */
 
+static const q2prox_quick_command_t *qa_visible[QUICK_COMMAND_COUNT];
+
 int Q2PROX_QuickCommand_Count(void)
 {
-    return QUICK_COMMAND_COUNT;
+    static int count = -1;
+    if (count < 0) {
+        count = 0;
+        for (int i = 0; i < QUICK_COMMAND_COUNT; i++)
+            if (!qa_hidden(&quick_commands[i].pub))
+                qa_visible[count++] = &quick_commands[i].pub;
+    }
+    return count;
 }
 
 const q2prox_quick_command_t *Q2PROX_QuickCommand_Get(int index)
 {
-    if (index < 0 || index >= QUICK_COMMAND_COUNT)
+    if (index < 0 || index >= Q2PROX_QuickCommand_Count())
         return NULL;
-    return &quick_commands[index].pub;
+    return qa_visible[index];
+}
+
+bool Q2PROX_QuickCommand_Hidden(const char *id)
+{
+    for (int i = 0; i < QUICK_COMMAND_COUNT; i++)
+        if (!strcmp(quick_commands[i].pub.id, id))
+            return qa_hidden(&quick_commands[i].pub);
+    return false;
 }
 
 const char *Q2PROX_QuickCommand_GroupNameEN(q2prox_quick_command_group_t g)

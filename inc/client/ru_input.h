@@ -156,6 +156,7 @@ typedef struct {
 
 int Q2PROX_QuickCommand_Count(void);
 const q2prox_quick_command_t *Q2PROX_QuickCommand_Get(int index);
+bool Q2PROX_QuickCommand_Hidden(const char *id);
 
 /* Group display names. Returns UTF-8. Consumed by the Commands-tab
  * group headers in the cvar browser. */

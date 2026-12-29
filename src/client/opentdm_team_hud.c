@@ -655,8 +655,11 @@ static bool oth_parse_id_view_line(const char *line,
         while (*p && !((*p >= '0' && *p <= '9') || *p == '-')) p++;
         if (!*p) break;
         char *end = NULL;
+        errno = 0;
         long v = strtol(p, &end, 10);
         if (end == p) break;
+        if (errno == ERANGE || v < INT_MIN || v > INT_MAX)
+            return false;
         nums[n++] = (int)v;
         p = end;
     }

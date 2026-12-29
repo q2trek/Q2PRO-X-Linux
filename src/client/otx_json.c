@@ -10,6 +10,12 @@ Small JSON tree and writer for the OpenTDM-X integration host.
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #define JSMN_STATIC
 #define JSMN_STRICT
 #include "common/jsmn.h"
@@ -198,7 +204,23 @@ oj_node_t *OJ_Parse(const char *text, size_t len, char *err, size_t errsize)
 
 oj_node_t *OJ_LoadFile(const char *ospath, size_t max_size, char *err, size_t errsize)
 {
+#ifndef _WIN32
+    FILE *f = NULL;
+    int fd = open(ospath, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) {
+        struct stat st;
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+            close(fd);
+            snprintf(err, errsize, "%s is not a regular file", ospath);
+            return NULL;
+        }
+        f = fdopen(fd, "rb");
+        if (!f)
+            close(fd);
+    }
+#else
     FILE *f = fopen(ospath, "rb");
+#endif
     char *data;
     long len;
 

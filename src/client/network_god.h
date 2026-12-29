@@ -56,6 +56,16 @@ typedef enum {
 #define NG_SNAP_DIAG_MAX    NG_DIAG_MAX
 #define NG_SNAP_PLAN_MAX    NG_PLAN_MAX
 
+#if defined(__linux__)
+typedef struct {
+    char interface[16];    /* IFNAMSIZ, without including Linux headers here */
+    char kind[32];
+    char gateway[16];      /* IPv4 dotted decimal */
+    bool have_virtual;
+    bool have_wireless;
+} ng_linux_route_t;
+#endif
+
 typedef struct {
     /* identity */
     uint32_t generation;
@@ -117,6 +127,11 @@ typedef struct {
     bool     host_have_gateway;
     int      host_gateway_rtt_ms;
     uint32_t host_gateway_samples;
+#if defined(__linux__)
+    ng_linux_route_t host_route;
+    bool     host_have_counters;
+    uint64_t host_rx_bytes, host_tx_bytes;
+#endif
     bool     host_have_bytes;
     bool     host_traffic_monitor;
     bool     host_source_scan_enabled;

@@ -20,6 +20,12 @@ roster come from the installed bot package generation.
 #define OTX_MAX_PARAMS      1024
 #define OTX_VALUE_MAX       1024
 
+#ifndef _WIN32
+#define OTX_PACKAGE_OS      "linux"
+#define OTX_PACKAGE_ARCH    "x86_64"
+#define OTX_DESCRIPTOR_TAIL "_" OTX_PACKAGE_OS "-" OTX_PACKAGE_ARCH ".otxpkg.json"
+#endif
+
 typedef enum {
     OTXT_BOOL, OTXT_INT, OTXT_FLOAT, OTXT_ENUM, OTXT_STRING, OTXT_MAPLIST, OTXT_MAPSTYLES, OTXT_MAP
 } otx_type_t;
@@ -44,7 +50,9 @@ typedef struct {
     const oj_node_t *label, *help, *model_overrides;
     int roster_entry;           // -1 or entry index
     const char *roster_field;
+#ifdef _WIN32
     int explicit_change;        // 1 add, -1 remove, 0 untouched
+#endif
     cvar_t *cvar;               // cl_otx_cfg_<id>
 } otx_param_t;
 
@@ -56,9 +64,12 @@ typedef struct {
 
 typedef struct {
     const char *id, *name;
-    char reason[96];
     bool session_available;
 } otx_map_t;
+
+#ifndef _WIN32
+#define OTX_PRESET_IDENTITY_SIZE 96
+#endif
 
 typedef struct {
     char *id;                   // factory id or user file stem
@@ -66,6 +77,9 @@ typedef struct {
     char *name_en, *name_ru;    // user: same text in both
     oj_node_t *doc;
     bool user;
+#ifndef _WIN32
+    char identity[OTX_PRESET_IDENTITY_SIZE];
+#endif
 } otx_preset_t;
 
 typedef struct {
@@ -94,12 +108,17 @@ extern otx_host_t otx;
 void OTX_HostInit(void);
 void OTX_HostShutdown(void);
 void OTX_HostReload(void);
+#ifndef _WIN32
+void OTX_HostUnload(void);
+#endif
 void OTX_HostFrame(void);
 bool OTX_RootPath(char *out, size_t size, const char *rel);   // root + "/" + rel
 bool OTX_StateWritable(void);
+#ifdef _WIN32
 intptr_t OTX_TryLock(const char *file, char *why, size_t size);
 void OTX_Unlock(intptr_t lock);
 bool OTX_ReadRecord(const char *path, size_t limit, oj_node_t **out, char *why, size_t size);
+#endif
 bool OTX_WriteAtomic(const char *path, const char *data, size_t len, char *why, size_t size);
 bool OTX_HostValidateDir(const char *dir, char *why, size_t size);
 int OTX_ParamIndex(const char *id);
@@ -123,7 +142,11 @@ void OTX_ReloadUserPresets(void);
 // maps
 int OTX_MapIndex(const char *id);
 bool OTX_MapEnsureClient(int i, char *why, size_t size);
+#ifdef _WIN32
 bool OTX_PrepareSessionMaps(const char *home, int start, char *why, size_t size);
+#else
+bool OTX_PrepareSessionMaps(int home, int start, char *why, size_t size);
+#endif
 const char *OTX_SessionParamValue(int i, char rotation[OTX_VALUE_MAX]);
 // snapshot of every native value for a session
 bool OTX_WriteSnapshot(const char *ospath, const char *session, char *why, size_t size);
@@ -149,6 +172,9 @@ bool OTX_SessionOwnsAddress(const char *address);
 bool OTX_SessionOwnedProcessRunning(void);
 
 // ---- updater (otx_update.c)
+#ifndef _WIN32
+void OTX_UpdateRegisterCvars(void);
+#endif
 void OTX_UpdateInit(void);          // runs a pending activation before the host loads
 void OTX_UpdateShutdown(void);
 void OTX_UpdateFrame(void);
@@ -163,8 +189,23 @@ void UI_OTXUpdateDialogInit(void);
 void OTX_UpdateNextCheckText(char *out, size_t size);
 bool OTX_UpdateAvailable(void);
 bool OTX_UpdateStaged(void);
-bool OTX_UpdateBusy(void);       // a check or a download is running
+bool OTX_UpdateBusy(void);       // a check or download is waiting or running
+#ifdef _WIN32
 bool OTX_UpdateHandshakeResult(const char *id, bool ok, const char *reason);   // first session of a new generation
+#else
+typedef enum {
+    OTX_HANDSHAKE_SAVED,
+    OTX_HANDSHAKE_CONFIRMED,
+    OTX_HANDSHAKE_STALE,
+    OTX_HANDSHAKE_STORAGE_ERROR,
+    OTX_HANDSHAKE_BUSY,
+} otx_handshake_result_t;
+otx_handshake_result_t OTX_UpdateHandshakeResult(const char *generation, bool ok);
+void OTX_UpdateTestPause(void);
+int OTX_LockRoot(void);       // closes with close(fd)
+int OTX_OpenRootDir(const char *name, mode_t mode);
+bool OTX_RemoveTreeAt(int parent, const char *name, int fd); // consumes fd
+#endif
 bool OTX_UpdateRecoverLoadFailure(const char *why);   // true: current.json now names the fallback
 
 // ---- menus (ui/otx_menu.c)

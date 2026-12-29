@@ -292,6 +292,7 @@ unsigned CL_StartupIntro_GetStartCount(void);
 #define OGG_StartupIntroPreemptPending() (void)0
 #define CL_StartupIntro_GetPresentation(out) (false)
 #define CL_StartupIntro_GetStartCount() (0u)
+#define OGG_IsPlaying() (false)
 #endif
 
 extern vec3_t   listener_origin;

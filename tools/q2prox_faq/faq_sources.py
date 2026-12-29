@@ -70,7 +70,10 @@ class SourceReader:
 
 
 def git_head(tree: str) -> str:
-    res = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True)
+    try:
+        res = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True)
+    except OSError:     # no git installed (build container, source tarball): same as no repository
+        return ""
     return res.stdout.decode().strip() if res.returncode == 0 else ""
 
 

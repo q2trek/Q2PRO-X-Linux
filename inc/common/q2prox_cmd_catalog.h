@@ -102,6 +102,8 @@ typedef struct {
 } q2px_cmdcat_entry_t;
 
 int Q2PX_CmdCatalog_Count(void);
+/* Set before building client views. NULL selects the full catalog. */
+void Q2PX_CmdCatalog_SetHiddenFilter(bool (*hidden)(const char *name));
 
 /* Q2PRO-X 2026-10-03 (PO: every console command has a Russian/English hint).
  * The bilingual hint for any registered command name: the curated row, then

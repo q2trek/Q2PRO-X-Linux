@@ -32,6 +32,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "refresh/refresh.h"
 #include "system/system.h"
+#ifndef _WIN32
+#include "../../client/scr_oled.h"
+#endif
 #include "../res/q2pro.xbm"
 #include <SDL.h>
 
@@ -45,6 +48,15 @@ static struct {
     int             win_width;
     int             win_height;
 
+    bool            mouse_initialized;
+#ifndef _WIN32
+    bool            activity_ref_valid;
+    int             activity_x;
+    int             activity_y;
+    bool            warp_pending;
+    int             warp_x;
+    int             warp_y;
+#endif
     bool            wayland;
     int             focus_hack;
 } sdl;
@@ -93,9 +105,10 @@ static void *get_proc_addr(const char *sym)
     return SDL_GL_GetProcAddress(sym);
 }
 
-static void swap_buffers(void)
+static vid_present_result_t swap_buffers(void)
 {
     SDL_GL_SwapWindow(sdl.window);
+    return (vid_present_result_t){ true, 0 };
 }
 
 static void swap_interval(int val)
@@ -124,6 +137,10 @@ static void mode_changed(void)
     else
         sdl.flags &= ~QVF_FULLSCREEN;
 
+#ifndef _WIN32
+    if (!sdl.width || !sdl.height || !sdl.win_width || !sdl.win_height)
+        return;
+#endif
     R_ModeChanged(sdl.width, sdl.height, sdl.flags);
     SCR_ModeChanged();
 }
@@ -162,6 +179,9 @@ static void set_mode(void)
 
 static void fatal_shutdown(void)
 {
+#ifndef _WIN32
+    SDL_StopTextInput();
+#endif
     SDL_SetWindowGrab(sdl.window, SDL_FALSE);
     SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_ShowCursor(SDL_ENABLE);
@@ -184,7 +204,9 @@ static char *get_clipboard_data(void)
 
 static void set_clipboard_data(const char *data)
 {
-    SDL_SetClipboardText(data);
+    // An empty copy must not wipe the owner's clipboard (as on Windows).
+    if (data && *data)
+        SDL_SetClipboardText(data);
 }
 
 static void update_gamma(const byte *table)
@@ -249,6 +271,11 @@ static int get_dpi_scale(void)
 
 static void shutdown(void)
 {
+#ifndef _WIN32
+    Key_SetTextEventsActive(false);
+    SDL_StopTextInput();
+#endif
+
     if (sdl.context)
         SDL_GL_DeleteContext(sdl.context);
 
@@ -305,6 +332,11 @@ static bool init(void)
             return false;
         }
     }
+
+#ifndef _WIN32
+    SDL_StartTextInput();
+    Key_SetTextEventsActive(true);
+#endif
 
     SDL_SetWindowMinimumSize(sdl.window, 320, 240);
 
@@ -379,6 +411,19 @@ static void window_event(SDL_WindowEvent *event)
     case SDL_WINDOWEVENT_FOCUS_LOST:
     case SDL_WINDOWEVENT_SHOWN:
     case SDL_WINDOWEVENT_HIDDEN:
+#ifndef _WIN32
+        // Flags are newer than the queued event: a quick return must not hide the loss.
+        if (event->event == SDL_WINDOWEVENT_FOCUS_LOST)
+            flags &= ~SDL_WINDOW_INPUT_FOCUS;
+        // Focus wins: a window manager may leave SDL_WINDOW_MINIMIZED set after Alt+Tab.
+        if (flags & SDL_WINDOW_INPUT_FOCUS) {
+            active = ACT_ACTIVATED;
+        } else if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
+            active = ACT_MINIMIZED;
+        } else {
+            active = ACT_RESTORED;
+        }
+#else
         if (flags & (SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_MOUSE_FOCUS)) {
             active = ACT_ACTIVATED;
         } else if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
@@ -386,7 +431,12 @@ static void window_event(SDL_WindowEvent *event)
         } else {
             active = ACT_RESTORED;
         }
+#endif
         CL_Activate(active);
+#ifndef _WIN32
+        if (event->event == SDL_WINDOWEVENT_MINIMIZED || event->event == SDL_WINDOWEVENT_RESTORED)
+            mode_changed();
+#endif
         break;
 
     case SDL_WINDOWEVENT_MOVED:
@@ -405,6 +455,14 @@ static void window_event(SDL_WindowEvent *event)
             rc.height = event->data2;
             VID_SetGeometry(&rc);
         }
+#ifndef _WIN32
+        break;
+
+    case SDL_WINDOWEVENT_SIZE_CHANGED:
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+#endif
+#endif
         mode_changed();
         break;
     }
@@ -417,6 +475,31 @@ static const byte scantokey[] = {
 static const byte scantokey2[] = {
     K_LCTRL, K_LSHIFT, K_LALT, K_LWINKEY, K_RCTRL, K_RSHIFT, K_RALT, K_RWINKEY
 };
+
+#ifndef _WIN32
+// Legacy overlay editors read printable keys directly. SDL_TEXTINPUT owns text fields.
+static unsigned keypad_ui_key(unsigned key, bool numeric)
+{
+    switch (key) {
+    case K_KP_HOME:       return numeric ? '7' : K_HOME;
+    case K_KP_UPARROW:    return numeric ? '8' : K_UPARROW;
+    case K_KP_PGUP:       return numeric ? '9' : K_PGUP;
+    case K_KP_LEFTARROW:  return numeric ? '4' : K_LEFTARROW;
+    case K_KP_5:          return numeric ? '5' : 0;
+    case K_KP_RIGHTARROW: return numeric ? '6' : K_RIGHTARROW;
+    case K_KP_END:        return numeric ? '1' : K_END;
+    case K_KP_DOWNARROW:  return numeric ? '2' : K_DOWNARROW;
+    case K_KP_PGDN:       return numeric ? '3' : K_PGDN;
+    case K_KP_INS:        return numeric ? '0' : K_INS;
+    case K_KP_DEL:        return numeric ? '.' : K_DEL;
+    case K_KP_SLASH:      return '/';
+    case K_KP_MULTIPLY:   return '*';
+    case K_KP_MINUS:      return '-';
+    case K_KP_PLUS:       return '+';
+    default:              return key;
+    }
+}
+#endif
 
 static void key_event(SDL_KeyboardEvent *event)
 {
@@ -431,10 +514,45 @@ static void key_event(SDL_KeyboardEvent *event)
 
     if (!key) {
         Com_DPrintf("%s: unknown scancode %d\n", __func__, event->keysym.scancode);
+#ifdef _WIN32
         return;
+#endif
     }
-
+#ifndef _WIN32
+    bool numeric = (event->keysym.mod & (KMOD_NUM | KMOD_SHIFT)) == KMOD_NUM;
+    Key_SdlKeyEvent(key, keypad_ui_key(key, numeric), event->state, event->repeat, event->timestamp);
+#else
     Key_Event2(key, event->state, event->timestamp);
+#endif
+}
+
+#ifndef _WIN32
+static void text_input_event(const SDL_TextInputEvent *event)
+{
+    const char *text = event->text;
+    while (*text) {
+        const char *start = text;
+        if (UTF8_ReadCodePoint(&text) == UNICODE_UNKNOWN) {
+            Key_TextEvent("\xef\xbf\xbd");
+            continue;
+        }
+
+        char utf8[5] = { 0 };
+        memcpy(utf8, start, text - start);
+        Key_TextEvent(utf8);
+    }
+}
+#endif
+
+static void mouse_position(int x, int y)
+{
+#ifndef _WIN32
+    if (!sdl.width || !sdl.height)
+        return;
+#endif
+    if (sdl.win_width && sdl.win_height)
+        CL_MouseEvent((int)((int64_t)x * sdl.width / sdl.win_width),
+                      (int)((int64_t)y * sdl.height / sdl.win_height));
 }
 
 static void mouse_button_event(SDL_MouseButtonEvent *event)
@@ -462,6 +580,10 @@ static void mouse_button_event(SDL_MouseButtonEvent *event)
         return;
     }
 
+#ifndef _WIN32
+    if (event->state == SDL_PRESSED)
+        mouse_position(event->x, event->y);
+#endif
     Key_Event(key, event->state, event->timestamp);
 }
 
@@ -484,6 +606,42 @@ static void mouse_wheel_event(SDL_MouseWheelEvent *event)
     }
 }
 
+static bool mouse_enabled(void)
+{
+#ifdef _WIN32
+    return true;
+#else
+    return sdl.mouse_initialized;
+#endif
+}
+
+#ifndef _WIN32
+static void mouse_activity(const SDL_MouseMotionEvent *event)
+{
+    bool warp_echo = sdl.warp_pending && event->x == sdl.warp_x && event->y == sdl.warp_y;
+    if (warp_echo)
+        sdl.warp_pending = false;
+
+    if (!warp_echo && SDL_GetRelativeMouseMode()) {
+        if (event->xrel || event->yrel)
+            SCR_NotifyUserActivity();
+        return;
+    }
+
+    const int threshold = 3;  // WM_MOUSEMOVE uses a three-pixel dead zone.
+    if (!warp_echo && sdl.activity_ref_valid) {
+        if (abs(event->x - sdl.activity_x) < threshold &&
+            abs(event->y - sdl.activity_y) < threshold)
+            return;
+        SCR_NotifyUserActivity();
+    }
+
+    sdl.activity_x = event->x;
+    sdl.activity_y = event->y;
+    sdl.activity_ref_valid = true;
+}
+#endif
+
 static void pump_events(void)
 {
     SDL_Event    event;
@@ -500,20 +658,35 @@ static void pump_events(void)
         case SDL_KEYUP:
             key_event(&event.key);
             break;
+#ifndef _WIN32
+        case SDL_TEXTINPUT:
+            text_input_event(&event.text);
+            break;
+#endif
         case SDL_MOUSEMOTION:
-            if (sdl.win_width && sdl.win_height)
-                UI_MouseEvent(event.motion.x * sdl.width / sdl.win_width,
-                              event.motion.y * sdl.height / sdl.win_height);
+            if (!mouse_enabled())
+                break;
+#ifndef _WIN32
+            mouse_activity(&event.motion);
+#endif
+            mouse_position(event.motion.x, event.motion.y);
             break;
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP:
-            mouse_button_event(&event.button);
+            if (mouse_enabled())
+                mouse_button_event(&event.button);
             break;
         case SDL_MOUSEWHEEL:
-            mouse_wheel_event(&event.wheel);
+            if (mouse_enabled())
+                mouse_wheel_event(&event.wheel);
             break;
         }
     }
+#ifndef _WIN32
+    // polled: OLED dimming hides the pointer without a new grab decision
+    if (mouse_enabled())
+        SDL_ShowCursor(!(sdl.flags & QVF_FULLSCREEN) || IN_NeedSystemPointer());
+#endif
 }
 
 /*
@@ -535,12 +708,32 @@ static bool get_mouse_motion(int *dx, int *dy)
 
 static void warp_mouse(int x, int y)
 {
+#ifndef _WIN32
+    if (!sdl.width || !sdl.height || !sdl.win_width || !sdl.win_height)
+        return;
+
+    x = lround((double)x * sdl.win_width / sdl.width);
+    y = lround((double)y * sdl.win_height / sdl.height);
+    sdl.warp_x = x;
+    sdl.warp_y = y;
+    sdl.warp_pending = sdl.mouse_initialized;
+#endif
     SDL_WarpMouseInWindow(sdl.window, x, y);
     SDL_GetRelativeMouseState(NULL, NULL);
 }
 
 static void shutdown_mouse(void)
 {
+    sdl.mouse_initialized = false;
+#ifndef _WIN32
+    sdl.activity_ref_valid = false;
+    sdl.warp_pending = false;
+    unsigned time = SDL_GetTicks();
+    for (unsigned key = K_MOUSE1; key <= K_MOUSE5; key++) {
+        if (Key_IsDown(key))
+            Key_Event(key, false, time);
+    }
+#endif
     SDL_SetWindowGrab(sdl.window, SDL_FALSE);
     SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_ShowCursor(SDL_ENABLE);
@@ -552,16 +745,31 @@ static bool init_mouse(void)
         return false;
     }
 
+    sdl.mouse_initialized = true;
     Com_Printf("SDL mouse initialized.\n");
     return true;
 }
 
 static void grab_mouse(bool grab)
 {
+    if (!mouse_enabled())
+        return;
+
     SDL_SetWindowGrab(sdl.window, grab);
+#ifndef _WIN32
+    bool was_relative = SDL_GetRelativeMouseMode();
+#endif
     SDL_SetRelativeMouseMode(grab && !(Key_GetDest() & KEY_MENU));
+#ifndef _WIN32
+    if (was_relative != SDL_GetRelativeMouseMode()) {
+        sdl.activity_ref_valid = false;
+        sdl.warp_pending = false;
+    }
+#endif
     SDL_GetRelativeMouseState(NULL, NULL);
+#ifdef _WIN32
     SDL_ShowCursor(!(sdl.flags & QVF_FULLSCREEN));
+#endif
 }
 
 static bool probe(void)

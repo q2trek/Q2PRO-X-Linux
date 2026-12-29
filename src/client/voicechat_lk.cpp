@@ -41,6 +41,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <deque>
@@ -173,14 +174,24 @@ struct VoiceEvent {
 };
 std::mutex s_events_mutex;
 std::deque<VoiceEvent> s_events, s_audio_events;
+// Lifecycle events drain first. A new Join must never admit a retired callback's PCM.
+struct AudioSubscription { int logged = 0; };
+std::unordered_map<std::string, std::shared_ptr<AudioSubscription>> s_subscriptions;
 
 void lk_event(uint64_t gen, EventType type, const std::string &id,
               const std::string &text = {}, bool speaking = false,
+              const std::shared_ptr<AudioSubscription> &subscription = {},
               std::vector<float> pcm = {})
 {
-    if (!lk_gen_live(gen)) return;
     std::lock_guard<std::mutex> lock(s_events_mutex);
-    if (type == EventType::Leave) {
+    if (!lk_gen_live(gen)) return;
+    if (type == EventType::Audio) {
+        auto it = s_subscriptions.find(id);
+        if (it == s_subscriptions.end() || it->second != subscription) return;
+    } else if (type == EventType::Join && subscription) {
+        s_subscriptions[id] = subscription;
+    } else if (type == EventType::Leave) {
+        s_subscriptions.erase(id);
         s_audio_events.erase(std::remove_if(s_audio_events.begin(), s_audio_events.end(),
             [&](const VoiceEvent &e) { return e.gen == gen && e.id == id; }), s_audio_events.end());
     }
@@ -225,28 +236,28 @@ public:
         std::fprintf(stderr, "VC_LK: onTrackSubscribed id=%s kind=%d\n",
                      id.c_str(), (int)k);
         if (k != livekit::TrackKind::KIND_AUDIO) return;
-        lk_event(gen, EventType::Join, id, e.participant->name());
+        auto subscription = std::make_shared<AudioSubscription>();
+        lk_event(gen, EventType::Join, id, e.participant->name(), false, subscription);
 
-        auto counter = std::make_shared<int>(0);
         room.setOnAudioFrameCallback(
             id, livekit::TrackSource::SOURCE_MICROPHONE,
-            [id, counter, gen](const livekit::AudioFrame &frame) {
+            [id, subscription, gen](const livekit::AudioFrame &frame) {
                 if (!lk_gen_live(gen)) return;   /* stale session's frames */
-                if (*counter < 3) {
+                if (subscription->logged < 3) {
                     std::fprintf(stderr,
                                  "VC_LK: audio frame #%d from %s: samples=%d rate=%d ch=%d\n",
-                                 *counter, id.c_str(),
+                                 subscription->logged, id.c_str(),
                                  frame.samples_per_channel(),
                                  frame.sample_rate(),
                                  frame.num_channels());
-                    (*counter)++;
+                    subscription->logged++;
                 }
                 const auto &d = frame.data();
                 const auto frames = std::min<std::size_t>(960, d.size());
                 std::vector<float> fpcm(frames);
                 for (std::size_t i = 0; i < frames; ++i)
                     fpcm[i] = static_cast<float>(d[i]) / 32768.0f;
-                lk_event(gen, EventType::Audio, id, {}, false, std::move(fpcm));
+                lk_event(gen, EventType::Audio, id, {}, false, subscription, std::move(fpcm));
             });
         std::fprintf(stderr, "VC_LK: audio callback installed for %s\n", id.c_str());
     }
@@ -425,6 +436,7 @@ void vc_lk_disconnect(void)
         std::lock_guard<std::mutex> lock(s_events_mutex);
         s_events.clear();
         s_audio_events.clear();
+        s_subscriptions.clear();
     }
 
     /* A finished attempt can be reaped here; an in-flight one keeps running

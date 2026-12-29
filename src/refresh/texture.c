@@ -1217,7 +1217,8 @@ int IMG_ReadPixels(screenshot_t *s)
 
     s->bpp = bpp;
     s->rowbytes = rowbytes;
-    s->pixels = R_Malloc(buf_size);
+    /* A screenshot can outlive the renderer while the encoder runs. */
+    s->pixels = Z_Malloc(buf_size);
     s->width = r_config.width;
     s->height = r_config.height;
 

@@ -9,11 +9,16 @@ size; everything comes from the active package generation.
 */
 
 #include "client.h"
+#ifndef _WIN32
+#include "client/q2prox_feature.h"
+#endif
 #include "otx_host.h"
 #include "common/q2prox_config_ownership.h"
 #include "q2prox_cvar_info.h"
 
+#ifdef _WIN32
 #include <direct.h>
+#endif
 #include <errno.h>
 #include <math.h>
 #include <sys/stat.h>
@@ -21,8 +26,10 @@ size; everything comes from the active package generation.
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <sys/file.h>
+#include "otx_archive.h"
+#include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -30,6 +37,26 @@ extern cvar_t *sys_basedir, *sys_homedir;
 
 #ifdef _WIN32
 static HANDLE otx_lease = INVALID_HANDLE_VALUE;
+#else
+static int otx_lease = -1;
+
+static int otx_open_regular(const char *path, const char **why)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        *why = strerror(errno);
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st))
+        *why = strerror(errno);
+    else if (!S_ISREG(st.st_mode))
+        *why = "not a regular file";
+    else
+        return fd;
+    close(fd);
+    return -1;
+}
 #endif
 
 // While a generation is loaded its manifest stays open for reading only, so
@@ -42,6 +69,12 @@ static void otx_lease_set(bool take)
         CloseHandle(otx_lease);
     otx_lease = take ? CreateFileA(va("%s/manifest.json", otx.dir), GENERIC_READ, FILE_SHARE_READ, NULL,
                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+#else
+    // The POSIX lease must already be held when manifest loading starts.
+    if (!take && otx_lease >= 0) {
+        close(otx_lease);
+        otx_lease = -1;
+    }
 #endif
 }
 
@@ -58,12 +91,14 @@ static const char *const otx_known_features[] = {
 
 // ---------------------------------------------------------------- paths
 
+#ifdef _WIN32
 static void otx_slashes(char *s)
 {
     for (; *s; s++)
         if (*s == '\\')
             *s = '/';
 }
+#endif
 
 static bool otx_compute_root(char *out, size_t size)
 {
@@ -74,10 +109,13 @@ static bool otx_compute_root(char *out, size_t size)
 #ifdef _WIN32
     if (!_fullpath(out, rel, size))
         return false;
-#else
-    Q_strlcpy(out, rel, size);
-#endif
     otx_slashes(out);
+#else
+    if (rel[0] == '/')
+        return Q_strlcpy(out, rel, size) < size;
+    char cwd[MAX_OSPATH];
+    return getcwd(cwd, sizeof(cwd)) && Q_snprintf(out, size, "%s/%s", cwd, rel) < size;
+#endif
     return true;
 }
 
@@ -88,6 +126,7 @@ bool OTX_RootPath(char *out, size_t size, const char *rel)
     return Q_snprintf(out, size, "%s%s%s", otx.root, rel && *rel ? "/" : "", rel ? rel : "") < size;
 }
 
+#ifdef _WIN32
 static void otx_mkdirs(const char *path)
 {
     char tmp[MAX_OSPATH];
@@ -101,6 +140,7 @@ static void otx_mkdirs(const char *path)
     }
     _mkdir(tmp);
 }
+#endif
 
 // Agent and test launches (q2prox_config_readonly) change OpenTDM-X state
 // only in their own homedir; without one the root is the player's install.
@@ -117,6 +157,7 @@ static bool otx_refuse_readonly(char *why, size_t size)
     return true;
 }
 
+#ifdef _WIN32
 // The OS releases this lock if the owning client exits.
 intptr_t OTX_TryLock(const char *file, char *why, size_t size)
 {
@@ -124,30 +165,17 @@ intptr_t OTX_TryLock(const char *file, char *why, size_t size)
     if (otx_refuse_readonly(why, size) || !OTX_RootPath(path, sizeof(path), file))
         return -1;
     otx_mkdirs(otx.root);
-#ifdef _WIN32
     HANDLE lock = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (lock != INVALID_HANDLE_VALUE)
         return (intptr_t)lock;
-#else
-    int fd = open(path, O_CREAT | O_RDWR, 0600);
-    if (fd >= 0) {
-        if (!flock(fd, LOCK_EX | LOCK_NB))
-            return fd;
-        close(fd);
-    }
-#endif
     Q_snprintf(why, size, "cannot lock %s for writing", file);
     return -1;
 }
 
 void OTX_Unlock(intptr_t lock)
 {
-#ifdef _WIN32
     CloseHandle((HANDLE)lock);
-#else
-    close((int)lock);
-#endif
 }
 
 // Only a genuinely absent record can be initialized with defaults.
@@ -165,14 +193,15 @@ bool OTX_ReadRecord(const char *path, size_t limit, oj_node_t **out, char *why, 
     Q_snprintf(why, size, "cannot read state from %s", path);
     return false;
 }
+#endif
 
-// Atomic file replacement: write tmp, flush, MoveFileEx(REPLACE_EXISTING).
 bool OTX_WriteAtomic(const char *path, const char *data, size_t len, char *why, size_t size)
 {
     char tmp[MAX_OSPATH];
     FILE *f;
     if (otx_refuse_readonly(why, size))
         return false;
+#ifdef _WIN32
     if (Q_snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= sizeof(tmp)) {
         Q_snprintf(why, size, "path too long");
         return false;
@@ -188,13 +217,35 @@ bool OTX_WriteAtomic(const char *path, const char *data, size_t len, char *why, 
         Q_snprintf(why, size, "cannot write %s", path);
         return false;
     }
-#ifdef _WIN32
     if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
         remove(tmp);
         Q_snprintf(why, size, "cannot replace %s (%lu)", path, GetLastError());
         return false;
     }
 #else
+    if (Q_snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", path) >= sizeof(tmp)) {
+        Q_snprintf(why, size, "path too long");
+        return false;
+    }
+    // mkostemp creates the operation's file with O_EXCL.
+    int fd = mkostemp(tmp, O_CLOEXEC);
+    if (fd < 0) {
+        Q_snprintf(why, size, "cannot create a temporary file: %s", strerror(errno));
+        return false;
+    }
+    f = fdopen(fd, "wb");
+    if (!f) {
+        Q_snprintf(why, size, "cannot open %s: %s", tmp, strerror(errno));
+        close(fd);
+        remove(tmp);
+        return false;
+    }
+    bool ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) || !ok) {
+        Q_snprintf(why, size, "cannot write %s: %s", tmp, strerror(errno));
+        remove(tmp);
+        return false;
+    }
     if (rename(tmp, path)) {
         remove(tmp);
         Q_snprintf(why, size, "cannot replace %s", path);
@@ -206,8 +257,13 @@ bool OTX_WriteAtomic(const char *path, const char *data, size_t len, char *why, 
 
 static bool otx_file_size(const char *path, int64_t *size)
 {
+#ifdef _WIN32
     struct _stat64 st;
     if (_stat64(path, &st) || !(st.st_mode & _S_IFREG))
+#else
+    Q_STATBUF st;
+    if (os_stat(path, &st) || !Q_ISREG(st.st_mode))
+#endif
         return false;
     *size = st.st_size;
     return true;
@@ -503,8 +559,59 @@ int OTX_InvalidParams(char *first_id, size_t size)
 
 // ---------------------------------------------------------------- explicit-edit record
 
+#ifndef _WIN32
+typedef struct otx_meta_edit_s {
+    struct otx_meta_edit_s *next;
+    bool explicit;
+    char id[];
+} otx_meta_edit_t;
+
+static otx_meta_edit_t *otx_meta_edits;
+
+static otx_meta_edit_t *otx_find_meta_edit(const char *id)
+{
+    for (otx_meta_edit_t *edit = otx_meta_edits; edit; edit = edit->next)
+        if (!strcmp(edit->id, id))
+            return edit;
+    return NULL;
+}
+
+static void otx_note_meta_edit(const char *id, bool explicit)
+{
+    otx_meta_edit_t *edit = otx_find_meta_edit(id);
+    if (!edit) {
+        size_t len = strlen(id) + 1;
+        edit = malloc(sizeof(*edit) + len);
+        if (!edit) {
+            Com_WPrintf("OpenTDM-X: cannot remember the setting change: out of memory.\n");
+            return;
+        }
+        memcpy(edit->id, id, len);
+        edit->next = otx_meta_edits;
+        otx_meta_edits = edit;
+    }
+    edit->explicit = explicit;
+    otx_meta_dirty = true;
+}
+
+static void otx_clear_meta_edits(void)
+{
+    while (otx_meta_edits) {
+        otx_meta_edit_t *edit = otx_meta_edits;
+        otx_meta_edits = edit->next;
+        free(edit);
+    }
+    otx_meta_dirty = false;
+}
+#endif
+
 static bool otx_is_explicit(const char *id)
 {
+#ifndef _WIN32
+    const otx_meta_edit_t *edit = otx_find_meta_edit(id);
+    if (edit)
+        return edit->explicit;
+#endif
     const oj_node_t *list = OJ_Get(otx_desired_meta, "explicit");
     for (int k = 0; k < OJ_Len(list); k++)
         if (!strcmp(OJ_Str(OJ_At(list, k), ""), id))
@@ -519,6 +626,7 @@ static void otx_save_meta(void)
     oj_writer_t w = { 0 };
     if (!otx_meta_dirty || !OTX_RootPath(path, sizeof(path), "desired.json"))
         return;
+#ifdef _WIN32
     intptr_t lock = OTX_TryLock("desired.lock", why, sizeof(why));
     if (lock == -1)
         return;
@@ -527,11 +635,43 @@ static void otx_save_meta(void)
     const oj_node_t *old = OJ_Get(disk, "explicit");
     if (disk && (!old || old->type != OJ_ARRAY))
         goto done;
+#else
+    if (!OTX_StateWritable()) {
+        otx_meta_dirty = false;
+        return;
+    }
+    int lock = OTX_LockRoot();
+    if (lock < 0) {
+        if (errno != EWOULDBLOCK)
+            Com_WPrintf("OpenTDM-X: cannot lock desired.json: %s.\n", strerror(errno));
+        return;
+    }
+    struct stat st;
+    const oj_node_t *list = NULL;
+    if (!lstat(path, &st)) {
+        if (!S_ISREG(st.st_mode)) {
+            Q_strlcpy(why, "desired.json is not a regular file", sizeof(why));
+            goto failed;
+        }
+        disk = OJ_LoadFile(path, 4 << 20, why, sizeof(why));
+        if (!disk)
+            goto failed;
+        list = OJ_Get(disk, "explicit");
+        if (!list || list->type != OJ_ARRAY) {
+            Q_strlcpy(why, "desired.json has no explicit settings list", sizeof(why));
+            goto failed;
+        }
+    } else if (errno != ENOENT) {
+        Q_strlcpy(why, strerror(errno), sizeof(why));
+        goto failed;
+    }
+#endif
     OJW_Open(&w, '{');
     OJW_KeyStr(&w, "format", "q2prox-otx-desired");
     OJW_KeyInt(&w, "format_version", 1);
     OJW_Key(&w, "explicit");
     OJW_Open(&w, '[');
+#ifdef _WIN32
     for (int k = 0; k < OJ_Len(old); k++) {
         const char *id = OJ_Str(OJ_At(old, k), "");
         int i = OTX_ParamIndex(id);
@@ -541,8 +681,19 @@ static void otx_save_meta(void)
     for (int i = 0; i < otx.num_params; i++)
         if (otx.params[i].explicit_change > 0)
             OJW_Str(&w, otx.params[i].id);
+#else
+    for (int k = 0; k < OJ_Len(list); k++) {
+        const char *id = OJ_Str(OJ_At(list, k), "");
+        if (!otx_find_meta_edit(id))
+            OJW_Str(&w, id);
+    }
+    for (const otx_meta_edit_t *edit = otx_meta_edits; edit; edit = edit->next)
+        if (edit->explicit)
+            OJW_Str(&w, edit->id);
+#endif
     OJW_Close(&w, ']');
     OJW_Close(&w, '}');
+#ifdef _WIN32
     if (!w.bad && OTX_WriteAtomic(path, w.buf, w.len, why, sizeof(why))) {
         OJ_Free(otx_desired_meta);
         otx_desired_meta = OJ_Parse(w.buf, w.len, why, sizeof(why));
@@ -554,10 +705,34 @@ done:
     OJ_Free(disk);
     OJW_Free(&w);
     OTX_Unlock(lock);
+#else
+    if (w.bad) {
+        Q_strlcpy(why, "out of memory", sizeof(why));
+        goto failed;
+    }
+    oj_node_t *merged = OJ_Parse(w.buf, w.len, why, sizeof(why));
+    if (!merged)
+        goto failed;
+    if (!OTX_WriteAtomic(path, w.buf, w.len, why, sizeof(why))) {
+        OJ_Free(merged);
+        goto failed;
+    }
+    OJ_Free(otx_desired_meta);
+    otx_desired_meta = merged;
+    otx_clear_meta_edits();
+    goto done;
+failed:
+    Com_WPrintf("OpenTDM-X: cannot save desired.json: %s.\n", why);
+done:
+    OJ_Free(disk);
+    close(lock);
+    OJW_Free(&w);
+#endif
 }
 
 static void otx_mark_explicit(const char *id)
 {
+#ifdef _WIN32
     int index = OTX_ParamIndex(id);
     if (index >= 0) {
         otx.params[index].explicit_change = 1;
@@ -589,10 +764,14 @@ static void otx_mark_explicit(const char *id)
     n->str = strdup(id);
     list->items[list->count++] = n;
     otx_meta_dirty = true;
+#else
+    otx_note_meta_edit(id, true);
+#endif
 }
 
 static void otx_unmark_explicit(const char *id)
 {
+#ifdef _WIN32
     int index = OTX_ParamIndex(id);
     if (index >= 0) {
         otx.params[index].explicit_change = -1;
@@ -608,6 +787,9 @@ static void otx_unmark_explicit(const char *id)
         otx_meta_dirty = true;
         return;
     }
+#else
+    otx_note_meta_edit(id, false);
+#endif
 }
 
 // Back to the version default: the value follows the defaults of later
@@ -864,6 +1046,98 @@ static void otx_add_preset(oj_node_t *doc, const char *id, const char *path, boo
     p->user = user;
 }
 
+#ifndef _WIN32
+static void otx_cleanup_preset_temps(DIR *dir)
+{
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        const char *name = entry->d_name;
+        size_t len = strlen(name);
+        const char suffix[] = ".json.tmp.";
+        if (name[0] == 'p' && len > sizeof(suffix) - 1 + 6 &&
+            !memcmp(name + len - 6 - (sizeof(suffix) - 1), suffix, sizeof(suffix) - 1) &&
+            strspn(name + len - 6, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == 6 &&
+            unlinkat(dirfd(dir), name, 0) && errno != ENOENT)
+            Com_WPrintf("OpenTDM-X: cannot remove temporary preset %s: %s.\n", name, strerror(errno));
+    }
+    rewinddir(dir);
+}
+
+static int otx_preset_lock(int mode, bool create, char *why, size_t size)
+{
+    int fd = OTX_OpenRootDir("user_presets", create ? 0775 : 0);
+    if (fd >= 0) {
+        int rc;
+        do {
+            rc = flock(fd, mode);
+        } while (rc && errno == EINTR);
+        if (!rc)
+            return fd;
+    }
+    Q_snprintf(why, size, "cannot lock user presets: %s", strerror(errno));
+    if (fd >= 0)
+        close(fd);
+    return -1;
+}
+
+static oj_node_t *otx_read_preset(const char *path, char identity[OTX_PRESET_IDENTITY_SIZE], char *why, size_t size)
+{
+    struct stat st, after;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode)) {
+        Q_strlcpy(why, "preset removed or replaced", size);
+        return NULL;
+    }
+    oj_node_t *doc = OJ_LoadFile(path, 1 << 20, why, size);
+    if (!doc)
+        return NULL;
+    if (strcmp(OJ_GetStr(doc, "format", ""), "q2prox-otx-preset")) {
+        Q_strlcpy(why, "not a preset", size);
+    } else {
+        const char *stored = OJ_GetStr(doc, "identity", "");
+        if (*stored && Q_strlcpy(identity, stored, OTX_PRESET_IDENTITY_SIZE) < OTX_PRESET_IDENTITY_SIZE)
+            return doc;
+        if (!*stored && !lstat(path, &after) && st.st_dev == after.st_dev && st.st_ino == after.st_ino &&
+            st.st_ctim.tv_sec == after.st_ctim.tv_sec && st.st_ctim.tv_nsec == after.st_ctim.tv_nsec) {
+            // Legacy files acquire a persistent identity on their first edit.
+            Q_snprintf(identity, OTX_PRESET_IDENTITY_SIZE, "legacy-%jx-%jx-%jx-%lx",
+                       (uintmax_t)st.st_dev, (uintmax_t)st.st_ino, (uintmax_t)st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
+            return doc;
+        }
+        Q_strlcpy(why, "invalid or changed preset identity", size);
+    }
+    OJ_Free(doc);
+    return NULL;
+}
+
+static oj_node_t *otx_current_preset(const otx_preset_t *preset, int fd, char path[MAX_OSPATH],
+                                     char *why, size_t size)
+{
+    char identity[OTX_PRESET_IDENTITY_SIZE];
+    const char *name = strrchr(preset->path, '/') + 1;
+    if (Q_snprintf(path, MAX_OSPATH, "/proc/self/fd/%d/%s", fd, name) >= MAX_OSPATH) {
+        Q_strlcpy(why, "preset path too long", size);
+        return NULL;
+    }
+    oj_node_t *doc = otx_read_preset(path, identity, why, size);
+    if (!doc || !strcmp(identity, preset->identity))
+        return doc;
+    OJ_Free(doc);
+    Q_strlcpy(why, "preset removed or replaced", size);
+    return NULL;
+}
+
+static bool otx_new_preset_identity(char identity[OTX_PRESET_IDENTITY_SIZE], char *why, size_t size)
+{
+    uint64_t bits[2];
+    if (getentropy(bits, sizeof(bits))) {
+        Q_snprintf(why, size, "cannot create a preset identity: %s", strerror(errno));
+        return false;
+    }
+    Q_snprintf(identity, OTX_PRESET_IDENTITY_SIZE, "new-%016" PRIx64 "%016" PRIx64, bits[0], bits[1]);
+    return true;
+}
+#endif
+
 void OTX_ReloadUserPresets(void)
 {
     char dir[MAX_OSPATH], path[MAX_OSPATH], err[128];
@@ -903,6 +1177,39 @@ void OTX_ReloadUserPresets(void)
         otx_add_preset(doc, stem, path, true);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+#else
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return;
+    DIR *d = fdopendir(fd);
+    if (!d) {
+        close(fd);
+        return;
+    }
+    if (OTX_StateWritable() && !flock(fd, LOCK_EX | LOCK_NB)) {
+        otx_cleanup_preset_temps(d);
+        flock(fd, LOCK_UN);
+    }
+    struct dirent *entry;
+    while ((entry = readdir(d))) {
+        const char *name = entry->d_name;
+        size_t len = strlen(name);
+        if (len <= 5 || strcmp(name + len - 5, ".json") ||
+            Q_snprintf(path, sizeof(path), "%s/%s", dir, name) >= sizeof(path))
+            continue;
+        char identity[OTX_PRESET_IDENTITY_SIZE];
+        oj_node_t *doc = otx_read_preset(path, identity, err, sizeof(err));
+        if (!doc) {
+            Com_WPrintf("OpenTDM-X: user preset %s is unreadable (%s); left untouched.\n",
+                        name, err);
+            continue;
+        }
+        char stem[MAX_QPATH];
+        COM_StripExtension(stem, name, sizeof(stem));
+        otx_add_preset(doc, stem, path, true);
+        Q_strlcpy(otx.presets[otx.num_presets - 1].identity, identity, OTX_PRESET_IDENTITY_SIZE);
+    }
+    closedir(d);
 #endif
 }
 
@@ -952,8 +1259,27 @@ bool OTX_PresetApply(int index, char *why, size_t size)
     if (index < 0 || index >= otx.num_presets)
         return false;
     pr = &otx.presets[index];
+#ifndef _WIN32
+    otx_preset_t current = *pr;
+    oj_node_t *doc = NULL;
+    if (pr->user) {
+        char path[MAX_OSPATH];
+        int fd = otx_preset_lock(LOCK_SH, false, why, size);
+        if (fd < 0)
+            return false;
+        doc = otx_current_preset(pr, fd, path, why, size);
+        close(fd);
+        if (!doc)
+            return false;
+        current.doc = doc;
+        pr = &current;
+    }
+#endif
     if (strcmp(OJ_GetStr(pr->doc, "schema_id", ""), OJ_GetStr(otx.catalog, "schema_id", "?"))) {
         Q_snprintf(why, size, OTX_RussianUI() ? "пресет для другой схемы настроек" : "preset belongs to another settings schema");
+#ifndef _WIN32
+        OJ_Free(doc);
+#endif
         return false;
     }
     proposed = Z_Mallocz(sizeof(*proposed) * otx.num_params);
@@ -987,10 +1313,19 @@ bool OTX_PresetApply(int index, char *why, size_t size)
     for (int i = 0; i < otx.num_params; i++)
         Z_Free((char *)proposed[i]);
     Z_Free(proposed);
+#ifndef _WIN32
+    OJ_Free(doc);
+#endif
     return ok;
 }
 
+#ifdef _WIN32
 static bool otx_write_preset(const char *path, const char *id, const char *name, char *why, size_t size)
+#else
+static bool otx_write_preset(const char *path, const char *id, const char *name,
+                             const otx_preset_t *source, const oj_node_t *names, const char *identity,
+                             char *why, size_t size)
+#endif
 {
     oj_writer_t w = { 0 };
     bool ok;
@@ -1000,17 +1335,29 @@ static bool otx_write_preset(const char *path, const char *id, const char *name,
     OJW_KeyStr(&w, "schema_id", OJ_GetStr(otx.catalog, "schema_id", ""));
     OJW_KeyInt(&w, "schema_rev", OJ_GetInt(otx.catalog, "schema_rev", 0));
     OJW_KeyStr(&w, "id", id);
+#ifndef _WIN32
+    OJW_KeyStr(&w, "identity", identity);
+#endif
     OJW_Key(&w, "name");
     OJW_Open(&w, '{');
+#ifdef _WIN32
     OJW_KeyStr(&w, "en", name);
     OJW_KeyStr(&w, "ru", name);
+#else
+    OJW_KeyStr(&w, "en", OJ_Lang(names, false, name));
+    OJW_KeyStr(&w, "ru", OJ_Lang(names, true, name));
+#endif
     OJW_Close(&w, '}');
     OJW_KeyStr(&w, "created_by", otx.package_id);
     OJW_Key(&w, "values");
     OJW_Open(&w, '{');
     for (int i = 0; i < otx.num_params; i++)
         if (otx.params[i].preset)
+#ifdef _WIN32
             OJW_KeyStr(&w, otx.params[i].id, OTX_ParamValue(i));
+#else
+            OJW_KeyStr(&w, otx.params[i].id, source ? otx_preset_value(source, &otx.params[i]) : OTX_ParamValue(i));
+#endif
     OJW_Close(&w, '}');
     OJW_Close(&w, '}');
     ok = !w.bad && OTX_WriteAtomic(path, w.buf, w.len, why, size);
@@ -1035,16 +1382,70 @@ static bool otx_valid_name(const char *name, char *why, size_t size)
     return true;
 }
 
+#ifndef _WIN32
+static bool otx_free_preset(const char *dir, char *path, size_t path_size, char *stem, size_t stem_size,
+                            char *why, size_t size)
+{
+    for (int k = 1; k < INT_MAX; k++) {
+        struct stat st;
+        Q_snprintf(stem, stem_size, "p%04d", k);
+        if (Q_snprintf(path, path_size, "%s/%s.json", dir, stem) >= path_size) {
+            Q_snprintf(why, size, "preset path too long");
+            return false;
+        }
+        if (lstat(path, &st)) {
+            if (errno == ENOENT)
+                return true;
+            Q_snprintf(why, size, "cannot inspect the preset path: %s", strerror(errno));
+            return false;
+        }
+    }
+    Q_snprintf(why, size, "no free preset name");
+    return false;
+}
+#endif
+
+#ifdef _WIN32
 static bool otx_preset_saveuser(const char *name, int overwrite_index, char *why, size_t size)
+#else
+bool OTX_PresetSaveUser(const char *name, int overwrite_index, char *why, size_t size)
+#endif
 {
     char dir[MAX_OSPATH], path[MAX_OSPATH], stem[32];
     if (!otx_valid_name(name, why, size) || !OTX_RootPath(dir, sizeof(dir), "user_presets"))
         return false;
+#ifndef _WIN32
+    if (otx_refuse_readonly(why, size))
+        return false;
+    if (overwrite_index != -1 && (overwrite_index < otx.num_factory || overwrite_index >= otx.num_presets))
+        return false;
+#endif
+#ifdef _WIN32
     otx_mkdirs(dir);
+#else
+    int fd = otx_preset_lock(LOCK_EX, true, why, size);
+    if (fd < 0)
+        return false;
+    oj_node_t *doc = NULL;
+    char identity[OTX_PRESET_IDENTITY_SIZE];
+    Q_snprintf(dir, sizeof(dir), "/proc/self/fd/%d", fd);
+#endif
     if (overwrite_index >= otx.num_factory && overwrite_index < otx.num_presets) {
+#ifdef _WIN32
         Q_strlcpy(path, otx.presets[overwrite_index].path, sizeof(path));
+#endif
         Q_strlcpy(stem, otx.presets[overwrite_index].id, sizeof(stem));
+#ifndef _WIN32
+        const otx_preset_t *p = &otx.presets[overwrite_index];
+        doc = otx_current_preset(p, fd, path, why, size);
+        if (!doc) {
+            close(fd);
+            return false;
+        }
+        Q_strlcpy(identity, p->identity, sizeof(identity));
+#endif
     } else {
+#ifdef _WIN32
         int64_t sz;
         for (int k = 1; ; k++) {
             Q_snprintf(stem, sizeof(stem), "p%04d", k);
@@ -1052,8 +1453,22 @@ static bool otx_preset_saveuser(const char *name, int overwrite_index, char *why
             if (!otx_file_size(path, &sz))
                 break;
         }
+#else
+        if (!otx_free_preset(dir, path, sizeof(path), stem, sizeof(stem), why, size) ||
+            !otx_new_preset_identity(identity, why, size)) {
+            close(fd);
+            return false;
+        }
+#endif
     }
+#ifdef _WIN32
     if (!otx_write_preset(path, stem, name, why, size))
+#else
+    bool ok = otx_write_preset(path, stem, name, NULL, OJ_Get(doc, "name"), identity, why, size);
+    OJ_Free(doc);
+    close(fd);
+    if (!ok)
+#endif
         return false;
     OTX_ReloadUserPresets();
     Cvar_Set("cl_otx_preset_last", va("user:%s", stem));
@@ -1061,6 +1476,28 @@ static bool otx_preset_saveuser(const char *name, int overwrite_index, char *why
     return true;
 }
 
+#ifndef _WIN32
+static void otx_write_json_value(oj_writer_t *w, const oj_node_t *n)
+{
+    if (n->type == OJ_OBJECT || n->type == OJ_ARRAY) {
+        bool object = n->type == OJ_OBJECT;
+        OJW_Open(w, object ? '{' : '[');
+        for (int i = 0; i < OJ_Len(n); i++) {
+            const oj_node_t *child = OJ_At(n, i);
+            if (object)
+                OJW_Key(w, child->key);
+            otx_write_json_value(w, child);
+        }
+        OJW_Close(w, object ? '}' : ']');
+    } else if (n->type == OJ_STRING) {
+        OJW_Str(w, n->str);
+    } else {
+        OJW_Raw(w, n->type == OJ_NULL ? "null" : n->str);
+    }
+}
+#endif
+
+#ifdef _WIN32
 static bool otx_write_named_preset(int index, const char *path, const char *id,
                                    const char *name, char *why, size_t size)
 {
@@ -1069,9 +1506,16 @@ static bool otx_write_named_preset(int index, const char *path, const char *id,
     n = OJ_Get(otx.presets[index].doc, "name");
     oj_writer_t w = { 0 };
     const oj_node_t *doc = otx.presets[index].doc;
+#else
+static bool otx_rewrite_preset(const oj_node_t *doc, const char *path, const char *id, const char *name,
+                               const char *identity, char *why, size_t size)
+{
+    oj_writer_t w = { 0 };
+#endif
     OJW_Open(&w, '{');
     for (int k = 0; k < OJ_Len(doc); k++) {
         const oj_node_t *m = OJ_At(doc, k);
+#ifdef _WIN32
         if (m == n || !strcmp(m->key, "id"))
             continue;
         OJW_Key(&w, m->key);
@@ -1085,8 +1529,17 @@ static bool otx_write_named_preset(int index, const char *path, const char *id,
         } else {
             OJW_Raw(&w, m->type == OJ_NUMBER || m->type == OJ_BOOL ? m->str : "null");
         }
+#else
+        if (!strcmp(m->key, "name") || !strcmp(m->key, "identity") || !strcmp(m->key, "id"))
+            continue;
+        OJW_Key(&w, m->key);
+        otx_write_json_value(&w, m);
+#endif
     }
     OJW_KeyStr(&w, "id", id);
+#ifndef _WIN32
+    OJW_KeyStr(&w, "identity", identity);
+#endif
     OJW_Key(&w, "name");
     OJW_Open(&w, '{');
     OJW_KeyStr(&w, "en", name);
@@ -1098,31 +1551,71 @@ static bool otx_write_named_preset(int index, const char *path, const char *id,
     return ok;
 }
 
+#ifdef _WIN32
 static bool otx_preset_rename(int index, const char *name, char *why, size_t size)
 {
     if (index < otx.num_factory || index >= otx.num_presets || !otx_valid_name(name, why, size))
         return false;
     bool ok = otx_write_named_preset(index, otx.presets[index].path, otx.presets[index].id, name, why, size);
+#else
+bool OTX_PresetRename(int index, const char *name, char *why, size_t size)
+{
+    char path[MAX_OSPATH];
+    if (index < otx.num_factory || index >= otx.num_presets || !otx_valid_name(name, why, size) ||
+        otx_refuse_readonly(why, size))
+        return false;
+    int fd = otx_preset_lock(LOCK_EX, false, why, size);
+    if (fd < 0)
+        return false;
+    const otx_preset_t *p = &otx.presets[index];
+    oj_node_t *doc = otx_current_preset(p, fd, path, why, size);
+    bool ok = doc && otx_rewrite_preset(doc, path, p->id, name, p->identity, why, size);
+    OJ_Free(doc);
+    close(fd);
+#endif
     if (ok)
         OTX_ReloadUserPresets();
     UI_OTXInvalidate();
     return ok;
 }
 
+#ifdef _WIN32
 static bool otx_preset_delete(int index, char *why, size_t size)
+#else
+bool OTX_PresetDelete(int index, char *why, size_t size)
+#endif
 {
     if (index < otx.num_factory || index >= otx.num_presets || otx_refuse_readonly(why, size))
         return false;
+#ifdef _WIN32
     if (remove(otx.presets[index].path)) {
         Q_snprintf(why, size, "%s", strerror(errno));
         return false;
     }
+#else
+    char path[MAX_OSPATH];
+    int fd = otx_preset_lock(LOCK_EX, false, why, size);
+    if (fd < 0)
+        return false;
+    oj_node_t *doc = otx_current_preset(&otx.presets[index], fd, path, why, size);
+    bool ok = doc && !unlinkat(fd, strrchr(path, '/') + 1, 0);
+    if (doc && !ok)
+        Q_snprintf(why, size, "%s", strerror(errno));
+    OJ_Free(doc);
+    close(fd);
+    if (!ok)
+        return false;
+#endif
     OTX_ReloadUserPresets();
     UI_OTXInvalidate();
     return true;
 }
 
+#ifdef _WIN32
 static bool otx_preset_duplicate(int index, char *why, size_t size)
+#else
+bool OTX_PresetDuplicate(int index, char *why, size_t size)
+#endif
 {
     char name[200], dir[MAX_OSPATH], path[MAX_OSPATH], stem[32];
     const char *base, *suffix = OTX_RussianUI() ? " (копия)" : " (copy)";
@@ -1132,10 +1625,27 @@ static bool otx_preset_duplicate(int index, char *why, size_t size)
         return false;
     // "<name> (copy)" within the 48-character limit, cut on a character boundary
     base = OTX_RussianUI() ? otx.presets[index].name_ru : otx.presets[index].name_en;
+#ifndef _WIN32
+    int fd = otx_preset_lock(LOCK_EX, true, why, size);
+    if (fd < 0)
+        return false;
+    const otx_preset_t *p = &otx.presets[index];
+    oj_node_t *doc = NULL;
+    Q_snprintf(dir, sizeof(dir), "/proc/self/fd/%d", fd);
+    if (p->user) {
+        doc = otx_current_preset(p, fd, path, why, size);
+        if (!doc) {
+            close(fd);
+            return false;
+        }
+        base = OJ_Lang(OJ_Get(doc, "name"), OTX_RussianUI(), base);
+    }
+#endif
     for (; base[cut] && cut < 150; cut++)
         if (((byte)base[cut] & 0xc0) != 0x80 && ++chars > 48 - 8)
             break;
     Q_snprintf(name, sizeof(name), "%.*s%s", (int)cut, base, suffix);
+#ifdef _WIN32
     if (!otx.presets[index].user) {
         // a factory preset becomes a user preset with the factory values
         char apply_err[128];
@@ -1193,8 +1703,23 @@ static bool otx_preset_duplicate(int index, char *why, size_t size)
     OTX_ReloadUserPresets();
     UI_OTXInvalidate();
     return true;
+#else
+    char identity[OTX_PRESET_IDENTITY_SIZE];
+    bool ok = otx_free_preset(dir, path, sizeof(path), stem, sizeof(stem), why, size) &&
+              otx_new_preset_identity(identity, why, size) &&
+              (doc ? otx_rewrite_preset(doc, path, stem, name, identity, why, size) :
+                     otx_write_preset(path, stem, name, p, NULL, identity, why, size));
+    OJ_Free(doc);
+    close(fd);
+    if (ok) {
+        OTX_ReloadUserPresets();
+        UI_OTXInvalidate();
+    }
+    return ok;
+#endif
 }
 
+#ifdef _WIN32
 static bool otx_same_record(const oj_node_t *a, const oj_node_t *b)
 {
     if (!a || !b || a->type != b->type || a->count != b->count ||
@@ -1264,6 +1789,7 @@ bool OTX_PresetDuplicate(int index, char *why, size_t size)
     OTX_Unlock(lock);
     return ok;
 }
+#endif
 
 void OTX_PresetState(char *out, size_t size)
 {
@@ -1343,7 +1869,7 @@ static int otx_read_installed_bsp(const char *id, const oj_node_t *bsp, void **o
         return 0;
     int len = FS_LoadFileForGame(OJ_GetStr(OJ_Get(otx.manifest, "runtime"), "game", ""), path, &data);
     if (len < 0)
-        return 0;
+        return len;
     Q2PROX_CfgSha256Hex(data, len, hash);
     bool ok = len > 0 && !Q_stricmp(hash, OJ_GetStr(bsp, "sha256", ""));
     if (ok && out)
@@ -1366,6 +1892,255 @@ static void otx_load_maps(void)
     }
 }
 
+#ifndef _WIN32
+static bool otx_session_package_map(const char *id, const oj_node_t *bsp)
+{
+    char path[MAX_OSPATH], hash[65];
+    const char *rel = OJ_GetStr(bsp, "path", ""), *why;
+    if (!otx_package_file_ok(rel) || Q_snprintf(path, sizeof(path), "%s/%s", otx.dir, rel) >= sizeof(path))
+        return false;
+    int fd = otx_open_regular(path, &why);
+    if (fd < 0)
+        return false;
+    Q_snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    bool ok = OTX_Sha256File(path, hash, NULL) && !Q_stricmp(hash, OJ_GetStr(bsp, "sha256", ""));
+    close(fd);
+    if (!ok)
+        return false;
+    // A package can supply a missing client map, never replace a different one.
+    int len = otx_read_installed_bsp(id, bsp, NULL);
+    return len > 0 || len == Q_ERR(ENOENT);
+}
+
+static bool otx_map_registry_valid(const oj_node_t *doc, const oj_node_t *maps)
+{
+    if (strcmp(OJ_GetStr(doc, "format", ""), "q2prox-otx-installed-maps") ||
+        !maps || maps->type != OJ_ARRAY)
+        return false;
+    for (int i = 0; i < OJ_Len(maps); i++) {
+        const oj_node_t *entry = OJ_At(maps, i);
+        const char *id = OJ_GetStr(entry, "id", ""), *sha = OJ_GetStr(entry, "sha256", "");
+        if (!otx_map_token(id, strlen(id)) || !*OJ_GetStr(entry, "package", "") ||
+            !otx_valid_bsp_digest(sha))
+            return false;
+    }
+    return true;
+}
+
+static bool otx_record_map(const char *id, const char *sha, char *why, size_t size)
+{
+    char path[MAX_OSPATH], err[128];
+    if (!OTX_RootPath(path, sizeof(path), "installed_maps.json")) {
+        Q_strlcpy(why, "installed_maps.json path is too long", size);
+        return false;
+    }
+    struct stat st;
+    oj_node_t *doc = NULL;
+    const oj_node_t *maps = NULL;
+    if (lstat(path, &st)) {
+        if (errno != ENOENT) {
+            Q_snprintf(why, size, "cannot inspect installed_maps.json: %s", strerror(errno));
+            return false;
+        }
+    } else {
+        if (!S_ISREG(st.st_mode)) {
+            Q_strlcpy(why, "installed_maps.json is not a regular file", size);
+            return false;
+        }
+        doc = OJ_LoadFile(path, 1 << 20, err, sizeof(err));
+        if (!doc) {
+            Q_snprintf(why, size, "cannot read installed_maps.json: %s", err);
+            return false;
+        }
+        maps = OJ_Get(doc, "maps");
+        if (!otx_map_registry_valid(doc, maps)) {
+            OJ_Free(doc);
+            Q_strlcpy(why, "invalid installed_maps.json schema", size);
+            return false;
+        }
+    }
+    oj_writer_t w = { 0 };
+    bool found = false;
+    OJW_Open(&w, '{');
+    OJW_KeyStr(&w, "format", "q2prox-otx-installed-maps");
+    OJW_Key(&w, "maps");
+    OJW_Open(&w, '[');
+    for (int i = 0; i < OJ_Len(maps); i++) {
+        const oj_node_t *map = OJ_At(maps, i);
+        const char *other = OJ_GetStr(map, "id", "");
+        if (!strcmp(other, id)) {
+            found = true;
+            continue;
+        }
+        OJW_Open(&w, '{');
+        OJW_KeyStr(&w, "id", other);
+        OJW_KeyStr(&w, "sha256", OJ_GetStr(map, "sha256", ""));
+        OJW_KeyStr(&w, "package", OJ_GetStr(map, "package", ""));
+        OJW_Close(&w, '}');
+    }
+    if (sha) {
+        OJW_Open(&w, '{');
+        OJW_KeyStr(&w, "id", id);
+        OJW_KeyStr(&w, "sha256", sha);
+        OJW_KeyStr(&w, "package", otx.package_id);
+        OJW_Close(&w, '}');
+    }
+    OJW_Close(&w, ']');
+    OJW_Close(&w, '}');
+    if (w.bad)
+        Q_strlcpy(why, "cannot assemble installed_maps.json", size);
+    bool ok = (!sha && !found) || (!w.bad && OTX_WriteAtomic(path, w.buf, w.len, why, size));
+    OJW_Free(&w);
+    OJ_Free(doc);
+    return ok;
+}
+
+static const char *otx_copy_map(const char *src, const char *tmp)
+{
+    const char *why = NULL;
+    int source = otx_open_regular(src, &why);
+    if (source < 0)
+        return why;
+    FILE *in = fdopen(source, "rb");
+    if (!in) {
+        int err = errno;
+        close(source);
+        return strerror(err);
+    }
+    int fd = open(tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        int err = errno;
+        fclose(in);
+        return strerror(err);
+    }
+    FILE *out = fdopen(fd, "wb");
+    int err = out ? 0 : errno;
+    char buf[64 << 10];
+    size_t read;
+    if (out) {
+        // Put the first block on disk before the interruption-test boundary.
+        setvbuf(out, NULL, _IONBF, 0);
+        read = fread(buf, 1, sizeof(buf), in);
+        if (fwrite(buf, 1, read, out) != read)
+            err = errno;
+        OTX_UpdateTestPause();
+        while (!err && (read = fread(buf, 1, sizeof(buf), in))) {
+            if (fwrite(buf, 1, read, out) != read)
+                err = errno;
+        }
+        if (!err && ferror(in))
+            err = EIO;
+        if (fclose(out) && !err)
+            err = errno;
+    } else {
+        close(fd);
+    }
+    fclose(in);
+    return err ? strerror(err) : NULL;
+}
+
+static bool otx_install_map(const otx_map_t *map, const oj_node_t *bsp, const char *rel,
+                            const char *want, char *why, size_t size)
+{
+    char src[MAX_OSPATH], dst[MAX_OSPATH], tmp[MAX_OSPATH], dir[MAX_OSPATH], hex[65];
+    const char *base = sys_homedir && sys_homedir->string[0] ? sys_homedir->string : sys_basedir->string;
+    const char *game = OJ_GetStr(OJ_Get(otx.manifest, "runtime"), "game", "");
+    if (Q_snprintf(src, sizeof(src), "%s/%s", otx.dir, OJ_GetStr(bsp, "path", "")) >= sizeof(src) ||
+        Q_snprintf(dst, sizeof(dst), "%s/" BASEGAME "/%s", base, rel) >= sizeof(dst) ||
+        Q_snprintf(dir, sizeof(dir), "%s/" BASEGAME "/maps", base) >= sizeof(dir) ||
+        Q_snprintf(tmp, sizeof(tmp), "%s/.q2prox-otx-%s.tmp", dir, map->id) >= sizeof(tmp)) {
+        Q_strlcpy(why, "bot map path is too long", size);
+        return false;
+    }
+    bool ok = false;
+    int lock = -1;
+    int map_dir = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (map_dir < 0 && errno != ENOENT) {
+        Q_snprintf(why, size, "cannot open the maps directory: %s", strerror(errno));
+        return false;
+    }
+
+check_map:
+    if (map_dir >= 0) {
+        // Serialize use of the reserved temporary names without locking the updater.
+        if (flock(map_dir, LOCK_EX | LOCK_NB)) {
+            Q_snprintf(why, size, "cannot lock the maps directory: %s", strerror(errno));
+            goto done;
+        }
+        if (unlink(tmp) && errno != ENOENT) {
+            Q_snprintf(why, size, "cannot clean up %s: %s", rel, strerror(errno));
+            goto done;
+        }
+    }
+    void *data;
+    int len = FS_LoadFileForGame(game, rel, &data);
+    if (len >= 0) {
+        Q2PROX_CfgSha256Hex(data, len, hex);
+        FS_FreeFile(data);
+        ok = !strcmp(hex, want);
+        if (!ok) {
+            lock = OTX_LockRoot();
+            if (lock < 0)
+                Q_snprintf(why, size, "cannot lock the bot directory: %s", strerror(errno));
+            else if (otx_record_map(map->id, NULL, why, size))
+                Q_snprintf(why, size, "a different %s.bsp is installed", map->id);
+        }
+        goto done;
+    }
+    if (len != Q_ERR(ENOENT)) {
+        Q_snprintf(why, size, "cannot read %s: %s", rel, Q_ErrorString(len));
+        goto done;
+    }
+
+    if (map_dir < 0) {
+        int err = FS_CreatePath(dst);
+        if (err >= 0 && (map_dir = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0)
+            goto check_map;
+        Q_snprintf(why, size, "cannot create the maps directory: %s", err < 0 ? Q_ErrorString(err) : strerror(errno));
+        goto done;
+    }
+    const char *copy_error = otx_copy_map(src, tmp);
+    if (copy_error) {
+        Q_snprintf(why, size, "cannot install %s: %s", rel, copy_error);
+        goto cleanup;
+    }
+    if (!OTX_Sha256File(tmp, hex, NULL) || Q_strcasecmp(hex, want)) {
+        Q_snprintf(why, size, "%s does not match the package SHA-256", rel);
+        goto cleanup;
+    }
+    lock = OTX_LockRoot();
+    if (lock < 0) {
+        Q_snprintf(why, size, "cannot lock the bot directory: %s", strerror(errno));
+        goto cleanup;
+    }
+    if (otx_record_map(map->id, OJ_GetStr(bsp, "sha256", ""), why, size)) {
+        if (!link(tmp, dst)) {
+            ok = true;
+        } else {
+            int err = errno;
+            if (otx_record_map(map->id, NULL, why, size))
+                Q_snprintf(why, size, "cannot publish %s: %s", rel, strerror(err));
+        }
+    }
+    close(lock);
+    lock = -1;
+    if (ok)
+        OTX_UpdateTestPause();
+
+cleanup:
+    if (unlink(tmp) && errno != ENOENT) {
+        Q_snprintf(why, size, "cannot clean up %s: %s", rel, strerror(errno));
+        ok = false;
+    }
+done:
+    if (lock >= 0)
+        close(lock);
+    if (map_dir >= 0)
+        close(map_dir);
+    return ok;
+}
+#endif
+
 // The client must load the same BSP the local server runs. A missing map is
 // installed from the package; a different map with the same name is never
 // overwritten.
@@ -1373,9 +2148,13 @@ bool OTX_MapEnsureClient(int i, char *why, size_t size)
 {
     otx_map_t *map;
     const oj_node_t *bsp = NULL, *maps = OJ_Get(otx.manifest, "maps");
+#ifdef _WIN32
     char rel[MAX_QPATH], hex[Q2PX_CFG_SHA256_HEX], want[Q2PX_CFG_SHA256_HEX];
     void *data = NULL;
     int len;
+#else
+    char rel[MAX_QPATH], want[Q2PX_CFG_SHA256_HEX];
+#endif
     bool ru = OTX_RussianUI();
 
     if (i < 0 || i >= otx.num_maps)
@@ -1393,14 +2172,23 @@ bool OTX_MapEnsureClient(int i, char *why, size_t size)
     Q_strlcpy(want, OJ_GetStr(bsp, "sha256", ""), sizeof(want));
     Q_strupr(want);
     Q_snprintf(rel, sizeof(rel), "maps/%s.bsp", map->id);
+#ifndef _WIN32
+    if (otx_installed_bsp(bsp)) {
+        if (otx_read_installed_bsp(map->id, bsp, NULL) > 0)
+            return true;
+        Q_snprintf(why, size, ru ? "карта %s отсутствует или отличается от оригинала" :
+                                   "missing or different installed map: %s", map->id);
+        return false;
+    }
+    return !otx_refuse_readonly(why, size) && otx_install_map(map, bsp, rel, want, why, size);
+#else
     len = FS_LoadFileForGame(OJ_GetStr(OJ_Get(otx.manifest, "runtime"), "game", ""), rel, &data);
     if (len >= 0) {
         Q2PROX_CfgSha256Hex(data, (size_t)len, hex);
         FS_FreeFile(data);
         if (len > 0 && !strcmp(hex, want))
             return true;
-        Q_snprintf(map->reason, sizeof(map->reason), ru ? "у вас другая карта %s.bsp" : "a different %s.bsp is installed", map->id);
-        Q_strlcpy(why, map->reason, size);
+        Q_snprintf(why, size, ru ? "у вас другая карта %s.bsp" : "a different %s.bsp is installed", map->id);
         return false;
     }
     if (otx_installed_bsp(bsp)) {
@@ -1463,7 +2251,6 @@ bool OTX_MapEnsureClient(int i, char *why, size_t size)
             goto done;
         }
         _mkdir(dir);
-#ifdef _WIN32
         if (!CopyFileA(src, dst, TRUE)) {
             Q_snprintf(why, size, ru ? "не удалось установить %s.bsp" : "cannot install %s.bsp", map->id);
             goto done;
@@ -1471,20 +2258,24 @@ bool OTX_MapEnsureClient(int i, char *why, size_t size)
         ok = OTX_WriteAtomic(own, w.buf, w.len, why, size);
         if (!ok && !DeleteFileA(dst))
             Com_WPrintf("OpenTDM-X: cannot undo map installation: %s\n", dst);
-#endif
 done:
         OJW_Free(&w);
         OJ_Free(rec);
         OTX_Unlock(lock);
         return ok;
     }
+#endif
 }
 
 // The private dedicated has its own search path. Include installed maps
 // in its session home so a map vote also works after starting on another map.
 static int otx_session_start_map;
 
+#ifdef _WIN32
 bool OTX_PrepareSessionMaps(const char *home, int start, char *why, size_t size)
+#else
+bool OTX_PrepareSessionMaps(int home, int start, char *why, size_t size)
+#endif
 {
     const oj_node_t *maps = OJ_Get(otx.manifest, "maps");
     otx_session_start_map = start;
@@ -1493,18 +2284,29 @@ bool OTX_PrepareSessionMaps(const char *home, int start, char *why, size_t size)
         const oj_node_t *bsp = OJ_Get(OJ_At(maps, i), "bsp");
         map->session_available = false;
         if (!otx_installed_bsp(bsp)) {
+#ifdef _WIN32
             map->session_available = otx_package_file_ok(OJ_GetStr(bsp, "path", ""));
+#else
+            map->session_available = otx_session_package_map(map->id, bsp);
+            if (!map->session_available && i == start) {
+                Q_snprintf(why, size, "missing or different package map: %s", map->id);
+                return false;
+            }
+#endif
             continue;
         }
+#ifdef _WIN32
         char dir[MAX_OSPATH], path[MAX_OSPATH];
+#endif
         void *data = NULL;
         int len = otx_read_installed_bsp(map->id, bsp, &data);
-        if (!len) {
+        if (len <= 0) {
             if (i != start)
                 continue;
             Q_snprintf(why, size, "missing or different installed map: %s", map->id);
             return false;
         }
+#ifdef _WIN32
         bool ok = Q_snprintf(dir, sizeof(dir), "%s/" BASEGAME "/maps", home) < sizeof(dir) &&
                   Q_snprintf(path, sizeof(path), "%s/%s.bsp", dir, map->id) < sizeof(path);
         if (ok) {
@@ -1513,6 +2315,20 @@ bool OTX_PrepareSessionMaps(const char *home, int start, char *why, size_t size)
         } else {
             Q_strlcpy(why, "map path too long", size);
         }
+#else
+        char rel[MAX_OSPATH], path[MAX_OSPATH];
+        const char *name;
+        Q_snprintf(rel, sizeof(rel), BASEGAME "/maps/%s.bsp", map->id);
+        int dir = OTX_OpenParent(home, rel, 0700, &name);
+        bool ok = false;
+        if (dir < 0) {
+            Q_snprintf(why, size, "cannot create session maps directory: %s", strerror(errno));
+        } else {
+            Q_snprintf(path, sizeof(path), "/proc/self/fd/%d/%s", dir, name);
+            ok = OTX_WriteAtomic(path, data, len, why, size);
+            close(dir);
+        }
+#endif
         FS_FreeFile(data);
         if (!ok)
             return false;
@@ -1672,7 +2488,18 @@ static void otx_unload(void)
     otx.manifest = otx.catalog = otx.menu = NULL;
     otx.num_params = otx.num_roster = otx.num_maps = 0;
     otx.loaded = false;
+#ifndef _WIN32
+    otx.package_id = otx.version = otx.channel = otx.date = NULL;
+    otx.release_seq = 0;
+#endif
 }
+
+#ifndef _WIN32
+void OTX_HostUnload(void)
+{
+    otx_unload();
+}
+#endif
 
 // ---------------------------------------------------------------- package semantics
 
@@ -1938,6 +2765,7 @@ static bool otx_load_dir(char *why, size_t size);
 
 static bool otx_load_generation(char *why, size_t size)
 {
+#ifdef _WIN32
     char path[MAX_OSPATH], err[128];
     oj_node_t *cur;
     const char *active;
@@ -1961,6 +2789,65 @@ static bool otx_load_generation(char *why, size_t size)
     Q_snprintf(otx.dir, sizeof(otx.dir), "%s/runtime/versions/%s", otx.root, active);
     OJ_Free(cur);
     return otx_load_dir(why, size);
+#else
+    char current[MAX_OSPATH], path[MAX_OSPATH], err[128];
+    if (!OTX_RootPath(current, sizeof(current), "current.json")) {
+        Q_snprintf(why, size, "current.json path is too long");
+        return false;
+    }
+    otx.dir[0] = 0;
+    for (;;) {
+        oj_node_t *doc = OJ_LoadFile(current, 65536, err, sizeof(err));
+        if (!doc) {
+            Q_snprintf(why, size, "no OpenTDM-X package installed (%s)", err);
+            return false;
+        }
+        char active[65];
+        const char *id = OJ_GetStr(doc, "active", "");
+        bool valid = *id && id[0] != '.' && Q_strlcpy(active, id, sizeof(active)) < sizeof(active);
+        for (const char *c = id; valid && *c; c++)
+            valid = Q_isalnum(*c) || *c == '.' || *c == '_' || *c == '-';
+        OJ_Free(doc);
+        if (!valid) {
+            Q_snprintf(why, size, "current.json names no valid generation");
+            return false;
+        }
+        if (Q_snprintf(otx.dir, sizeof(otx.dir), "%s/runtime/versions/%s", otx.root, active) >= sizeof(otx.dir) ||
+            Q_snprintf(path, sizeof(path), "%s/manifest.json", otx.dir) >= sizeof(path)) {
+            Q_snprintf(why, size, "installed generation path is too long");
+            otx.dir[0] = 0;
+            return false;
+        }
+        const char *failure = NULL;
+        int fd = otx_open_regular(path, &failure);
+        if (fd >= 0 && flock(fd, LOCK_SH)) {
+            failure = strerror(errno);
+            close(fd);
+            fd = -1;
+        }
+        doc = OJ_LoadFile(current, 65536, err, sizeof(err));
+        bool same = !strcmp(active, OJ_GetStr(doc, "active", ""));
+        OJ_Free(doc);
+        if (!same) {
+            if (fd >= 0)
+                close(fd);
+            continue;
+        }
+        if (fd < 0) {
+            Q_snprintf(why, size, "installed package is unavailable: manifest.json: %s", failure);
+            return false;
+        }
+        otx_lease = fd;
+        OTX_UpdateTestPause();
+        if (!otx_load_dir(why, size))
+            return false;
+        if (strcmp(otx.package_id, active)) {
+            Q_snprintf(why, size, "installed manifest names a different generation");
+            return false;
+        }
+        return true;
+    }
+#endif
 }
 
 // Loads the generation in otx.dir: documents, catalog, maps, presets and
@@ -1976,8 +2863,15 @@ static bool otx_load_dir(char *why, size_t size)
         return false;
     }
     if (strcmp(OJ_GetStr(otx.manifest, "format", ""), "q2prox-otx-package") ||
+#ifdef _WIN32
         strcmp(OJ_GetStr(otx.manifest, "os", ""), "windows") || strcmp(OJ_GetStr(otx.manifest, "arch", ""), "x86_64")) {
         Q_snprintf(why, size, "not a Windows x86_64 OpenTDM-X package");
+#else
+        strcmp(OJ_GetStr(otx.manifest, "os", ""), OTX_PACKAGE_OS) ||
+        strcmp(OJ_GetStr(otx.manifest, "arch", ""), OTX_PACKAGE_ARCH)) {
+        Q_snprintf(why, size, "manifest has the wrong package format or platform (expected %s %s)",
+                   OTX_PACKAGE_OS, OTX_PACKAGE_ARCH);
+#endif
         return false;
     }
     const oj_node_t *host = OJ_Get(otx.manifest, "host");
@@ -2040,6 +2934,10 @@ bool OTX_HostValidateDir(const char *dir, char *why, size_t size)
 
 void OTX_HostReload(void)
 {
+#ifndef _WIN32
+    if (!Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL))
+        return;
+#endif
     char err[256], path[MAX_OSPATH];
     otx_unload();
     otx.error[0] = 0;
@@ -2048,6 +2946,11 @@ void OTX_HostReload(void)
         otx_desired_meta = OJ_LoadFile(path, 4 << 20, err, sizeof(err));
     }
     bool ok = otx_load_generation(otx.error, sizeof(otx.error));
+#ifndef _WIN32
+    // Load failure may leave partial host data; fallback validation needs an empty host.
+    if (!ok)
+        otx_unload();
+#endif
     if (!ok && OTX_UpdateRecoverLoadFailure(otx.error)) {
         // the active generation cannot be used: the last working one is back
         otx_unload();
@@ -2198,11 +3101,24 @@ void OTX_HostInit(void)
 {
     memset(&otx, 0, sizeof(otx));
     cl_otx_preset_last = Cvar_Get("cl_otx_preset_last", "", CVAR_ARCHIVE | CVAR_Q2PROXCFG_GLOBAL);
+#ifdef _WIN32
     if (!otx_compute_root(otx.root, sizeof(otx.root))) {
+#else
+    bool available = Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL);
+    if (available && !otx_compute_root(otx.root, sizeof(otx.root))) {
+        otx.root[0] = 0;
+#endif
         Q_strlcpy(otx.error, "path too long", sizeof(otx.error));
         return;
     }
     Cmd_AddCommand("otx_status", OTX_Status_f);
+#ifndef _WIN32
+    OTX_UpdateRegisterCvars();
+    if (!available) {
+        Q_strlcpy(otx.error, "local bots were not built", sizeof(otx.error));
+        return;
+    }
+#endif
     Q2PROX_CvarInfo_SetDynamicProvider(otx_cvar_info);
     Cmd_AddCommand("otx_play", OTX_Play_f);
     Cmd_AddCommand("otx_stop", OTX_Stop_f);
@@ -2218,9 +3134,20 @@ void OTX_HostInit(void)
 
 void OTX_HostShutdown(void)
 {
+#ifndef _WIN32
+    if (!Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL))
+        return;
+    if (!otx.root[0])
+        return;
+#endif
     OTX_SessionShutdown();
     OTX_UpdateShutdown();
     otx_save_meta();
+#ifndef _WIN32
+    if (otx_meta_dirty)
+        Com_WPrintf("OpenTDM-X: some explicit settings could not be saved before exit.\n");
+    otx_clear_meta_edits();
+#endif
     Cmd_RemoveCommand("otx_status");
     Q2PROX_CvarInfo_SetDynamicProvider(NULL);
     Cmd_RemoveCommand("otx_play");
@@ -2235,6 +3162,10 @@ void OTX_HostShutdown(void)
 
 void OTX_HostFrame(void)
 {
+#ifndef _WIN32
+    if (!Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL))
+        return;
+#endif
     static unsigned last;
     if (otx_meta_dirty && cls.realtime - last > 2000) {
         last = cls.realtime;

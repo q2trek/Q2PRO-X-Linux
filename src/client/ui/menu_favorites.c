@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "client/q2prox_feature.h"
 #include "common/files.h"
 #include "../menu_colors.h"
 #include "system/system.h"
@@ -20,6 +21,7 @@ typedef struct {
 
 static favorite_t pins[FAV_MAX];
 static int count;
+static int visible_pins[FAV_MAX], visible_count;
 static unsigned revision;
 static cvar_t *enabled;
 static const char *storage;
@@ -69,11 +71,25 @@ static bool valid(const favorite_t *p)
     return true;
 }
 
+static bool route_hidden(const favorite_t *p)
+{
+    return Q2PROX_NameHidden(p->path[p->depth - 1].target);
+}
+
+static void rebuild_visible_pins(void)
+{
+    visible_count = 0;
+    for (int i = 0; i < count; i++)
+        if (!route_hidden(&pins[i]))
+            visible_pins[visible_count++] = i;
+}
+
 static void load(void)
 {
     revision++;
     void *file = NULL;
     count = 0;
+    visible_count = 0;
     int n = FS_LoadFileEx(storage, NULL, FS_TYPE_REAL | FS_PATH_BASE, TAG_UI);
     writable = n == Q_ERR(ENOENT);
     if (n < (int)sizeof(signature) || (size_t)n > sizeof(signature) + sizeof(pins) ||
@@ -87,6 +103,7 @@ static void load(void)
         if (writable) {
             memcpy(pins, data, total * sizeof(*pins));
             count = total;
+            rebuild_visible_pins();
         }
     }
     FS_FreeFile(file);
@@ -236,6 +253,24 @@ static vrect_t favorite_trace_source(void)
 static void open_pin(int index)
 {
     const favorite_t *saved = &pins[index];
+    if (route_hidden(saved))
+        return;
+
+    bool hidden_parent = Q2PROX_NameHidden(saved->root);
+    for (int i = 0; i + 1 < saved->depth && !hidden_parent; i++)
+        hidden_parent = Q2PROX_NameHidden(saved->path[i].target);
+    if (hidden_parent) {
+        menuFrameWork_t *target = UI_FindMenu(saved->path[saved->depth - 1].target);
+        if (!target) goto unavailable;
+        while (uis.menuDepth > 1) UI_PopMenu();
+        UI_PushMenu(target);
+        if (uis.activeMenu != target) goto unavailable;
+        trace_pin = index;
+        UI_TraceStart(favorite_trace_source, NULL);
+        UI_StartSound(QMS_IN);
+        return;
+    }
+
     favorite_t alternate;
     const favorite_t *p = saved;
     menuFrameWork_t *root = UI_FindMenu(p->root);
@@ -315,7 +350,7 @@ static int pin_width(const char *s)
 
 int UI_FavoritesFooter(void)
 {
-    return enabled && enabled->integer && count && shelf_menu && shelf_menu == uis.activeMenu &&
+    return enabled && enabled->integer && visible_count && shelf_menu && shelf_menu == uis.activeMenu &&
            shelf_width == screen_width() && shelf_height == screen_height() &&
            shelf_book == UI_MenuBookLayoutKey() ? line_height() + 6 : 0;
 }
@@ -438,21 +473,23 @@ static void layout(void)
     memcpy(cache.obstacles, obstacles, blocked*sizeof(r));
     memset(boxes, 0, sizeof(boxes)); prev = next = (vrect_t){0};
     visible = 0;
-    page_end = count;
+    page_end = visible_count;
     if (footer) {
         // When even a compact label cannot fit, keep every shortcut reachable
         // in a paged strip outside the page, its status text and the bookmarks.
         int y = sh-footer+2, x = h+5;
         prev = (vrect_t){3,y,h,h};
         next = (vrect_t){sw-h-3,y,h,h};
-        for (int i = first; i < count; i++) {
+        for (int pos = first; pos < visible_count; pos++) {
+            int i = visible_pins[pos];
             int w = min(pin_width(caption(&pins[i])), max(1,sw-2*h-12));
-            if (x+w > next.x-2) { page_end = i; break; }
+            if (x+w > next.x-2) { page_end = pos; break; }
             boxes[i] = (vrect_t){x,y,w,h}; x += w+3; visible++;
         }
         return;
     }
-    for (int i=0; i<count; i++) {
+    for (int pos = 0; pos < visible_count; pos++) {
+        int i = visible_pins[pos];
         int w = pin_width(caption(&pins[i]));
         r = (vrect_t){decode(pins[i].x,sw-w),decode(pins[i].y,sh-h),w,h};
         if (!place(&r)) {
@@ -485,6 +522,7 @@ static bool drop_position(vrect_t *r)
 
 static void changed(void)
 {
+    rebuild_visible_pins();
     revision++;
     shelf_menu = NULL;
     first = 0;
@@ -551,7 +589,8 @@ static void begin(int pin, int tab, float grip)
 
 bool UI_FavoritesStartTab(int index, int level, menuCommon_t *item)
 {
-    if (!enabled->integer || !capture(&drag.entry, level, item)) return false;
+    if (!enabled->integer || !capture(&drag.entry, level, item) || route_hidden(&drag.entry))
+        return false;
     int existing = -1;
     for (int i=0; i<count; i++)
         if (same(&drag.entry,&pins[i])) { existing = i; break; }
@@ -621,7 +660,7 @@ bool UI_FavoritesKey(int key, bool down)
         } else if (down && (key == K_ESCAPE || key == K_MOUSE2)) drag.held = false;
         return true;
     }
-    if (!down || !count) return false;
+    if (!down || !visible_count) return false;
     if (popup >= 0) {
         if (key == K_ESCAPE || key == K_MOUSE2) { popup = -1; return true; }
         if (key == K_MOUSE1 || key == K_ENTER) {
@@ -637,9 +676,12 @@ bool UI_FavoritesKey(int key, bool down)
     layout();
     if (UI_FavoritesFooter() && key == K_MOUSE1) {
         if (inside(prev)) { first = max(0,first-max(1,visible)); return true; }
-        if (inside(next)) { if (page_end < count) first = page_end; return true; }
+        if (inside(next)) { if (page_end < visible_count) first = page_end; return true; }
     }
-    for (int i=0; i<count; i++) if (inside(boxes[i])) {
+    for (int pos = 0; pos < visible_count; pos++) {
+        int i = visible_pins[pos];
+        if (!inside(boxes[i]))
+            continue;
         UI_MenuSearchReset();
         if (key == K_MOUSE2) popup = i;
         else {
@@ -654,7 +696,7 @@ bool UI_FavoritesKey(int key, bool down)
 void UI_FavoritesDraw(void)
 {
     if (!enabled->integer && (drag.held || popup >= 0)) UI_FavoritesCancel();
-    if (!enabled->integer || (!count && !drag.held && uis.realtime >= notice_until)) {
+    if (!enabled->integer || (!visible_count && !drag.held && uis.realtime >= notice_until)) {
         if (UI_TraceActive()) {
             layout();
             UI_TraceDraw(obstacles,base_blocks);
@@ -663,7 +705,7 @@ void UI_FavoritesDraw(void)
     }
     layout();
     float item_scale = MenuColors_Size(MENU_SIZE_ITEM);
-    if (UI_FavoritesFooter() && visible < count) {
+    if (UI_FavoritesFooter() && visible < visible_count) {
         UI_BookDrawButton(prev,"<",false,inside(prev),item_scale);
         UI_BookDrawButton(next,">",false,inside(next),item_scale);
     }

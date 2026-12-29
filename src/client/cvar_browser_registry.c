@@ -1,5 +1,6 @@
 /* Q2PRO-X Beta11: documentation enriches the live registry; it does not hide it. */
 #include "client.h"
+#include "client/q2prox_feature.h"
 #include "cvar_browser_registry.h"
 
 static const q2prox_cvar_info_t **entries;
@@ -37,6 +38,8 @@ static void count_command(const char *name, void *opaque)
 static void add_command(const char *name, void *opaque)
 {
     (void)opaque;
+    if (Q2PROX_NameHidden(name))
+        return;
     for (int i = 0; i < Q2PX_CmdCatalog_Count(); i++) {
         const q2px_cmdcat_entry_t *entry = Q2PX_CmdCatalog_Get(i);
         if (!Q_stricmp(name, entry->name)) return;
@@ -77,17 +80,21 @@ bool CBR_Refresh(void)
     int live_count = 0, command_count = 0;
     for (cvar_t *v = cvar_vars; v; v = v->next) live_count++;
     Cmd_ForEach(count_command, &command_count);
-    int documented = q2prox_cvar_info_q2pro_count + q2prox_cvar_info_q2prox_count;
-    entries = Z_Malloc((documented + live_count + 1) * sizeof(*entries));
+    int doc_capacity = q2prox_cvar_info_q2pro_count + q2prox_cvar_info_q2prox_count;
+    entries = Z_Malloc((doc_capacity + live_count + 1) * sizeof(*entries));
     extra_cvars = Z_Malloc((live_count + 1) * sizeof(*extra_cvars));
     extra_commands = Z_Malloc((command_count + 1) * sizeof(*extra_commands));
     for (int i = 0; i < q2prox_cvar_info_q2pro_count; i++)
-        entries[entry_count++] = &q2prox_cvar_info_q2pro[i];
+        if (!Q2PROX_NameHidden(q2prox_cvar_info_q2pro[i].name))
+            entries[entry_count++] = &q2prox_cvar_info_q2pro[i];
     for (int i = 0; i < q2prox_cvar_info_q2prox_count; i++)
-        entries[entry_count++] = &q2prox_cvar_info_q2prox[i];
+        if (!Q2PROX_NameHidden(q2prox_cvar_info_q2prox[i].name))
+            entries[entry_count++] = &q2prox_cvar_info_q2prox[i];
+    int documented = entry_count;
     qsort(entries, documented, sizeof(*entries), compare_info);
     for (cvar_t *v = cvar_vars; v; v = v->next) {
-        if (has_documented_cvar(v->name, documented)) continue;
+        if (Q2PROX_NameHidden(v->name) || has_documented_cvar(v->name, documented))
+            continue;
         q2prox_cvar_info_t *entry = &extra_cvars[extra_cvar_count++];
         const q2prox_cvar_info_t *info = Q2PROX_CvarInfo_Find(v->name);
         *entry = info ? *info : (q2prox_cvar_info_t){

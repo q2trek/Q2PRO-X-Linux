@@ -18,6 +18,16 @@ option('avcodec',
   value: 'auto',
   description: 'libavcodec support')
 
+option('voicechat',
+  type: 'feature',
+  value: 'auto',
+  description: 'LiveKit voice chat support')
+
+option('otx-local',
+  type: 'feature',
+  value: 'auto',
+  description: 'Local OpenTDM-X bots support')
+
 option('ffmpeg-root',
   type: 'string',
   value: '',

@@ -15,6 +15,7 @@ track metadata renders correctly.
 
 #include "menu_colors.h"
 #include "client.h"
+#include "client/q2prox_feature.h"
 #include "online_music.h"
 #include "health_ambient.h"
 #include "interface_font.h"
@@ -267,6 +268,8 @@ static void *om_job_worker(void *arg)
 // non-blocking; no join-on-start).
 static bool om_start_job(om_job_t type, const char *arg)
 {
+    if (type == OM_JOB_RESOLVE && !Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK))
+        return false;
     if (type==OM_JOB_RESOLVE && HealthAmbient_InhibitOnline() && !OnlineMusic_ExplicitPlaybackActive()) return false;
     if (om_job_running) {
         Q_strlcpy(om_status, om_tr("busy, wait...", "занято, подождите..."), sizeof(om_status));
@@ -544,7 +547,7 @@ static int  om_r_lucky_x, om_r_lucky_y, om_r_lucky_w, om_r_lucky_h;   // "I'm fe
 
 static void om_play_index_track(int idx)
 {
-    if (idx < 0 || idx >= om_results.count)
+    if (!Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK) || idx < 0 || idx >= om_results.count)
         return;
     om_play_index = idx;
     om_sel = idx;
@@ -579,6 +582,8 @@ static int om_next_index(void)
 
 static void om_lucky_pick(void)
 {
+    if (!Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK))
+        return;
     om_active_ensure();
     if (om_job_running)
         return;
@@ -772,10 +777,12 @@ static void om_update_autopause(void)
         om_demo_autoplay_done = false;
     }
 
+    const bool allow_autoplay = Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK);
+
     // ---- DEMO online-music profile (separate from the normal game profile) ----
     if (OnlineMusic_DemoProfileActive()) {
         // edge-driven one-shot autoplay for this demo session (opt-in)
-        if (!om_demo_autoplay_done && !CL_StartupIntro_HoldsMusic() &&
+        if (allow_autoplay && !om_demo_autoplay_done && !CL_StartupIntro_HoldsMusic() &&
             cl_demoplayer_music_online_autoplay && cl_demoplayer_music_online_autoplay->integer) {
             om_demo_autoplay_done = true;
             int s = om_autopause_stream_state();
@@ -802,7 +809,7 @@ static void om_update_autopause(void)
     om_demo_auto_paused = false;        // demo profile not active -> drop its reason
 
     // ---- NORMAL game profile (also demos without their own music profile) ----
-    if (!cl_music_online_enable || !cl_music_online_enable->integer) {
+    if (!allow_autoplay || !cl_music_online_enable || !cl_music_online_enable->integer) {
         /* A profile switch can disable autoplay while the previous profile's
          * stream is still alive. Skip starting work, not the game pause policy. */
         goto skip_autoplay;
@@ -1368,7 +1375,8 @@ void OnlineMusic_OverlayDraw(int hud_w, int hud_h, int font_pic)
     if (ctl_min > inner_w) ctl_min = inner_w;
     if (ctl_w < ctl_min) ctl_w = ctl_min;
 
-    const online_music_track_t *t = OnlineMusic_CurrentTrack();
+    const bool playback = Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK);
+    const online_music_track_t *t = playback ? OnlineMusic_CurrentTrack() : NULL;
     int st = OnlineMusic_StreamState();
     om_r_bar_dur = 0;   // re-armed below only when a seekable bar is drawn
     om_r_page_h = 0;
@@ -1439,14 +1447,14 @@ void OnlineMusic_OverlayDraw(int hud_w, int hud_h, int font_pic)
         omo_text(cx, cy, om_tr("> Open track page in browser", "> Открыть страницу трека в браузере"),
                  MenuColors_Get(MENU_COLOR_WINDOW_ACCENT, omo_color(120, 200, 255, 255)), fw, fh, font_pic);
         cy += row;
-    } else {
+    } else if (playback) {
         omo_text(cx, cy, om_tr("No track playing.", "Трек не выбран."),
                  MenuColors_Get(MENU_COLOR_WINDOW_MUTED, omo_color(180, 180, 180, 255)), fw, fh, font_pic);
         cy += row;
     }
 
     // --- music volume slider (cl_music_online_volume only — NOT global s_volume) ---
-    {
+    if (playback) {
         cvar_t *vc = OnlineMusic_EffVolume();
         float vol = vc ? vc->value : 0.7f;
         if (vol < 0.0f) vol = 0.0f;
@@ -1467,6 +1475,9 @@ void OnlineMusic_OverlayDraw(int hud_w, int hud_h, int font_pic)
         if (knob_x > cx + ctl_w - knob_w) knob_x = cx + ctl_w - knob_w;
         R_DrawFill32(knob_x, cy - 1, knob_w, vb_h + 2, MenuColors_Get(MENU_COLOR_WINDOW_TEXT, omo_color(225, 240, 230, 255)));  // knob
         cy += vb_h + pad;
+    } else {
+        om_r_tb_n = 0;
+        om_r_vol_h = 0;
     }
 
     // --- separator ---
@@ -1546,7 +1557,7 @@ void OnlineMusic_OverlayDraw(int hud_w, int hud_h, int font_pic)
     cy += sf_h + (int)(2 * scale);
 
     // --- "I'm feeling lucky" button (search by scope + auto-play a random track) ---
-    {
+    if (playback) {
         int lh = fh + (int)(6 * scale + 0.5f);
         om_r_lucky_x = cx; om_r_lucky_y = cy; om_r_lucky_w = ctl_w; om_r_lucky_h = lh;
         R_DrawFill32(cx, cy, ctl_w, lh, MenuColors_Get(MENU_COLOR_WINDOW_BUTTON, omo_color(55, 72, 52, a8)));
@@ -1765,8 +1776,10 @@ bool OnlineMusic_OverlayKeyEvent(int key, bool down)
             if (idx >= 0 && idx < om_results.count) {
                 om_sel = idx;
                 om_search_focused = false;
-                om_allow_explicit_playback();
-                om_play_index_track(idx);   // click a row to play it
+                if (Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK)) {
+                    om_allow_explicit_playback();
+                    om_play_index_track(idx);
+                }
             }
             return true;
         }
@@ -1817,7 +1830,8 @@ bool OnlineMusic_OverlayKeyEvent(int key, bool down)
         if (om_search_focused) {
             if (om_search_len > 0)
                 om_start_job(OM_JOB_SEARCH, om_search);
-        } else if (om_sel >= 0 && om_sel < om_results.count) {
+        } else if (Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK) &&
+                   om_sel >= 0 && om_sel < om_results.count) {
             om_allow_explicit_playback();
             om_start_job(OM_JOB_RESOLVE, om_results.tracks[om_sel].page_url);
         }
@@ -1859,7 +1873,7 @@ bool OnlineMusic_OverlayKeyEvent(int key, bool down)
             om_search_focused = !om_search_focused;
         return true;
     case K_SPACE:
-        if (!om_search_focused) {
+        if (!om_search_focused && Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK)) {
             om_allow_explicit_playback(); OnlineMusic_StreamTogglePause();
         }
         return true;            // search-focused: ' ' arrives via Char/TextEvent
@@ -1875,11 +1889,8 @@ bool OnlineMusic_OverlayCharEvent(int ch)
         return false;
     if (ch < 32 || ch > 126)
         return false;
-#ifdef _WIN32
-    extern bool Q2PROX_Win32_TextEventsActive(void);
-    if (Q2PROX_Win32_TextEventsActive())
-        return true;            // Win32 WM_CHAR -> Key_TextEvent does the append
-#endif
+    if (Key_TextEventsActive())
+        return true;
     om_search_focused = true;
     char b[2] = { (char)ch, 0 };
     om_search_insert(b);
@@ -2149,12 +2160,6 @@ static const cmdreg_t om_overlay_cmds[] = {
     { "music_online_close",  OnlineMusic_Close_f },
     { "music_online_toggle", OnlineMusic_Toggle_f },
     { "music_online_search", OnlineMusic_Search_f },
-    { "music_online_play_results", OnlineMusic_PlayResults_f },
-    { "music_online_next",  OnlineMusic_Next_f },
-    { "music_online_prev",  OnlineMusic_Prev_f },
-    { "music_online_lucky", OnlineMusic_Lucky_f },
-    { "music_online_seek",  OnlineMusic_Seek_f },
-    { "music_online_open_track_page", OnlineMusic_OpenPage_f },
     { "music_online_genre", OnlineMusic_Genre_f },
     { "music_online_load_genres", OnlineMusic_LoadGenres_f },
     { "music_online_genres", OnlineMusic_Genres_f },
@@ -2163,10 +2168,22 @@ static const cmdreg_t om_overlay_cmds[] = {
     { NULL }
 };
 
+static const cmdreg_t om_playback_cmds[] = {
+    { "music_online_play_results", OnlineMusic_PlayResults_f },
+    { "music_online_next", OnlineMusic_Next_f },
+    { "music_online_prev", OnlineMusic_Prev_f },
+    { "music_online_lucky", OnlineMusic_Lucky_f },
+    { "music_online_seek", OnlineMusic_Seek_f },
+    { "music_online_open_track_page", OnlineMusic_OpenPage_f },
+    { NULL }
+};
+
 void OnlineMusic_OverlayInit(void)
 {
     srand((unsigned)Sys_Milliseconds());
     Cmd_Register(om_overlay_cmds);
+    if (Q2PROX_FeatureAvailable(QFEAT_MUSIC_PLAYBACK))
+        Cmd_Register(om_playback_cmds);
 }
 
 void OnlineMusic_OverlayShutdown(void)

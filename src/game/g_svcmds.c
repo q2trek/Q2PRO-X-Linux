@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "g_local.h"
 #include "shared/files.h"
+#include <errno.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <process.h>
@@ -288,7 +289,7 @@ static void SVCmd_WriteIP_f(void)
     if (gi_fs) {
         int64_t result = gi_fs->OpenFile(leaf, &handle, FS_MODE_WRITE | FS_FLAG_EXCL);
         if (result < 0) {
-            gi.cprintf(NULL, PRINT_HIGH, "Couldn't open %s: %s\n", temp, gi_fs->ErrorString(result));
+            gi.cprintf(NULL, PRINT_HIGH, "Couldn't open %s: %s (%s)\n", name, gi_fs->ErrorString(result), temp);
             return;
         }
     } else if (!(stream = OpenExclusiveIPList(temp))) {
@@ -304,22 +305,30 @@ static void SVCmd_WriteIP_f(void)
             const byte *ip = (const byte *)&ipfilters[i].compare;
             len = Q_snprintf(line, sizeof(line), "sv addip %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
         }
-        ok = stream ? fwrite(line, 1, len, stream) == (size_t)len :
-                      gi_fs->WriteFile(line, len, handle) == len;
+        int written = stream ? (int)fwrite(line, 1, len, stream) : gi_fs->WriteFile(line, len, handle);
+        if (written != len) {
+            gi.cprintf(NULL, PRINT_HIGH, "Couldn't write %s: %s (%s)\n", name,
+                       written < 0 ? gi_fs->ErrorString(written) : "short write", target);
+            ok = false;
+        }
     }
     int closed = stream ? fclose(stream) : gi_fs->CloseFile(handle);
-    if (ok && closed == 0) {
+    if (closed != 0) {
+        gi.cprintf(NULL, PRINT_HIGH, "Couldn't close %s: %s (%s)\n", name,
+                   gi_fs ? gi_fs->ErrorString(closed) : strerror(errno), target);
+        ok = false;
+    }
+    if (ok) {
 #ifdef _WIN32
         ok = MoveFileExA(temp, target, MOVEFILE_REPLACE_EXISTING) != 0;
 #else
         ok = rename(temp, target) == 0;
 #endif
-    } else {
-        ok = false;
+        if (!ok)
+            gi.cprintf(NULL, PRINT_HIGH, "Couldn't replace %s\n", target);
     }
     if (!ok) {
         remove(temp);
-        gi.cprintf(NULL, PRINT_HIGH, "Couldn't replace %s\n", target);
     } else {
         gi.cprintf(NULL, PRINT_HIGH, "Wrote %s.\n", target);
     }

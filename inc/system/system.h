@@ -43,6 +43,9 @@ void    *Sys_GetProcAddress(void *handle, const char *sym);
 #define SYS_PE_MACHINE_I386     0x014C
 #define SYS_PE_MACHINE_AMD64    0x8664
 unsigned    Sys_GetPEMachine(const char *path);
+#ifndef _WIN32
+bool        Sys_IsGameELF(int fd);
+#endif
 
 unsigned    Sys_Milliseconds(void);
 #ifdef _WIN32
@@ -58,6 +61,9 @@ int         Sys_GetLogicalProcessorCount(void);  /* Q2PRO-X 2026-06-07 P2.1 — 
 void        Sys_Sleep(int msec);
 
 void    Sys_Init(void);
+#ifdef __linux__
+void    Sys_InitCrashHandler(void);
+#endif
 void    Sys_AddDefaultConfig(void);
 
 const char  *Sys_ErrorString(int err);
@@ -84,16 +90,17 @@ void    Sys_Error(const char *error, ...);
 q_noreturn
 void    Sys_Quit(void);
 
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+void    Sys_SetUpdateRestart(bool restart);
+#endif
+
 void    Sys_ListFiles_r(listfiles_t *list, const char *path, int depth);
 
 void    Sys_DebugBreak(void);
 bool    Sys_IsMainThread(void);
 
-// Q2PRO-X: true when the OS UI language is Russian. Used by
-// cl_console_utf8_ru "auto" mode to decide whether to enable read-only
-// UTF-8 Russian display by default. Non-Windows builds currently return
-// false — this is a narrow Russian display-localization baseline, not a
-// full locale framework.
+// Q2PRO-X: true when the system UI language is Russian on Windows or Linux.
+// Used by the cl_console_utf8_ru "auto" mode.
 bool    Sys_IsUILocaleRussian(void);
 
 #if USE_AC_CLIENT

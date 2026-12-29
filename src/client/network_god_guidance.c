@@ -128,7 +128,11 @@ static void guid_traffic_fact(ng_guid_item_t *g, const ng_guid_input_t *in)
 static void guid_local_facts(ng_guid_item_t *g, const ng_guid_input_t *in)
 {
     guid_traffic_fact(g, in);
+#if defined(__linux__)
+    if (in->host_have_wireless) {
+#else
     if (in->host_have_link) {
+#endif
         if (in->host_wireless)
             guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_WIFI_MEASURED);
         else
@@ -462,7 +466,9 @@ void ng_guidance_build(const ng_guid_input_t *in, ng_guidance_set_t *out)
                 guid_step(g, NG_ACTOR_NETWORK_GOD, NG_MSG_STEP_OBSERVE_60S);
             } else {
                 guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_STOP_DOWNLOADS);
+#if !defined(__linux__)
                 guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_TRY_CABLE);
+#endif
                 guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_CHECK_VPN);
                 guid_step(g, NG_ACTOR_NETWORK_GOD, NG_MSG_STEP_OBSERVE_60S);
             }
@@ -509,7 +515,9 @@ void ng_guidance_build(const ng_guid_input_t *in, ng_guidance_set_t *out)
                 guid_local_facts(g, in);    /* facts, never a checklist */
             else {
                 guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_STOP_DOWNLOADS);
+#if !defined(__linux__)
                 guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_TRY_CABLE);
+#endif
                 guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_CHECK_ROUTER);
             }
             guid_step(g, NG_ACTOR_PLAYER, NG_MSG_STEP_COPY_REPORT);

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "ui.h"
+#include "client/q2prox_feature.h"
 #include "common/files.h"
 #include "common/common.h"
 #include "common/cvar.h"
@@ -26,6 +27,78 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "../lighting_preset.h"
 #include "../visibility_preset.h"
 #include "../menu_colors.h"
+
+/* Personal menus need the reason a factory row with a saved key is absent. */
+typedef struct filtered_row_s {
+    struct filtered_row_s *next;
+    const menuFrameWork_t *pending;
+    char *page;
+    char key[];
+} filtered_row_t;
+
+static filtered_row_t *filtered_rows;
+
+static void record_filtered_row(const menuFrameWork_t *menu, const char *fmt, ...)
+{
+    char key[MAX_STRING_CHARS];
+    va_list ap;
+    va_start(ap, fmt);
+    size_t len = Q_vsnprintf(key, sizeof(key), fmt, ap);
+    va_end(ap);
+    if (len >= sizeof(key))
+        return;
+
+    filtered_row_t *row = UI_Malloc(sizeof(*row) + len + 1);
+    row->next = filtered_rows;
+    row->pending = menu;
+    row->page = NULL;
+    memcpy(row->key, key, len + 1);
+    filtered_rows = row;
+}
+
+static void finish_filtered_rows(const menuFrameWork_t *menu, const char *page)
+{
+    for (filtered_row_t **p = &filtered_rows; *p; ) {
+        filtered_row_t *row = *p;
+        if (row->pending != menu) {
+            p = &row->next;
+        } else if (page) {
+            row->page = UI_CopyString(page);
+            row->pending = NULL;
+            p = &row->next;
+        } else {
+            *p = row->next;
+            Z_Free(row);
+        }
+    }
+}
+
+static void forget_filtered_page(const char *page)
+{
+    for (filtered_row_t **p = &filtered_rows; *p; ) {
+        filtered_row_t *row = *p;
+        if (!page || (row->page && !strcmp(row->page, page))) {
+            *p = row->next;
+            Z_Free(row->page);
+            Z_Free(row);
+        } else {
+            p = &row->next;
+        }
+    }
+}
+
+bool UI_ScriptRowHidden(const char *page, const char *key)
+{
+    for (const filtered_row_t *row = filtered_rows; row; row = row->next)
+        if (row->page && !strcmp(row->page, page) && !strcmp(row->key, key))
+            return true;
+    return false;
+}
+
+void UI_FreeScript(void)
+{
+    forget_filtered_page(NULL);
+}
 
 static menuSound_t Activate(menuCommon_t *self)
 {
@@ -99,29 +172,47 @@ static void apply_q2prox_flags(menuCommon_t *item, bool q2prox,
 /* `--show-if "<cvar> <value> [value ...]"`: the row is shown only while the
  * cvar's integer value is one of the listed values (0..31).  Used to hide the
  * controls a selected mode does not use without touching their values. */
-static void apply_show_if(menuCommon_t *item, const char *spec)
-{
+typedef struct {
     char name[MAX_QPATH];
-    const char *p;
-    unsigned mask = 0;
-    size_t n;
+    const char *spec, *values;
+    bool grey;
+} show_if_t;
 
-    if (!item || !spec)
-        return;
-    p = spec + strspn(spec, " ");
-    if (*p == '~') {
-        /* HF1: grey instead of hide - the row stays readable. */
-        item->show_if_grey = true;
-        p++;
+static show_if_t parse_show_if(const char *spec)
+{
+    show_if_t condition = { .spec = spec };
+    if (!spec)
+        return condition;
+    const char *p = spec + strspn(spec, " ");
+    /* HF1: grey instead of hide - the row stays readable. */
+    condition.grey = *p == '~';
+    p += condition.grey;
+    size_t n = strcspn(p, " ");
+    if (n && n < sizeof(condition.name)) {
+        memcpy(condition.name, p, n);
+        condition.values = p + n;
     }
-    n = strcspn(p, " ");
-    if (!n || n >= sizeof(name)) {
+    return condition;
+}
+
+static bool show_if_hidden(const show_if_t *condition)
+{
+    return condition->values && Q2PROX_NameHidden(condition->name);
+}
+
+static void apply_show_if(menuCommon_t *item, const show_if_t *condition)
+{
+    const char *spec = condition->spec;
+    if (!spec)
+        return;
+    item->show_if_grey = condition->grey;
+    const char *p = condition->values;
+    if (!p) {
         Com_Printf("Bad --show-if \"%s\"\n", spec);
         return;
     }
-    memcpy(name, p, n);
-    name[n] = 0;
-    for (p += n; *p; ) {
+    unsigned mask = 0;
+    while (*p) {
         char *end;
         long v;
 
@@ -140,7 +231,7 @@ static void apply_show_if(menuCommon_t *item, const char *spec)
         Com_Printf("Bad --show-if \"%s\"\n", spec);
         return;
     }
-    item->show_if_cvar = Cvar_WeakGet(name);
+    item->show_if_cvar = Cvar_WeakGet(condition->name);
     item->show_if_mask = mask;
 }
 
@@ -261,8 +352,65 @@ static void long_args_hack(menuSpinControl_t *s, int argc)
     s->itemnames[s->numItems] = NULL;
 }
 
+static bool filter_choices(menuSpinControl_t *s, const char *cvar)
+{
+    int count = 0;
+    bool indexed = s->generic.type == MTYPE_SPINCONTROL;
+    int original_count = s->numItems;
+    for (int i = 0; i < original_count; i++) {
+        char index[16];
+        if (indexed)
+            Q_snprintf(index, sizeof(index), "%d", i);
+        const char *value = indexed ? index : s->itemvalues ? s->itemvalues[i] : s->itemnames[i];
+        /* Palette endpoints follow the cvar's default and current RGB. */
+        bool endpoint = s->color_palette && (i == 0 || i == original_count - 1);
+        if (!endpoint && Q2PROX_ValueHidden(cvar, value)) {
+            if (!s->choice_source) {
+                s->choice_source = UI_Malloc(sizeof(*s->choice_source) +
+                                            original_count * sizeof(int));
+                s->choice_source->type = s->generic.type;
+                s->choice_source->count = original_count;
+                for (int j = 0; j < count; j++)
+                    s->choice_source->indices[j] = j;
+            }
+            if (indexed && !s->itemvalues) {
+                /* The retained labels still represent their original indices. */
+                s->itemvalues = UI_Mallocz((original_count + 1) * sizeof(char *));
+                for (int j = 0; j < count; j++)
+                    s->itemvalues[j] = UI_CopyString(va("%d", j));
+                s->generic.type = MTYPE_PAIRS;
+            }
+            Z_Free(s->itemnames[i]);
+            if (s->itemnames_ru) Z_Free(s->itemnames_ru[i]);
+            if (!indexed && s->itemvalues) Z_Free(s->itemvalues[i]);
+            continue;
+        }
+        s->itemnames[count] = s->itemnames[i];
+        if (s->itemnames_ru) s->itemnames_ru[count] = s->itemnames_ru[i];
+        if (s->itemvalues)
+            s->itemvalues[count] = indexed ? UI_CopyString(index) : s->itemvalues[i];
+        if (s->choice_source)
+            s->choice_source->indices[count] = i;
+        count++;
+    }
+
+    if (!count && original_count) {
+        Z_Free(s->itemnames);
+        Z_Free(s->itemnames_ru);
+        Z_Free(s->itemvalues);
+        Z_Free(s->choice_source);
+        return false;
+    }
+    s->itemnames[count] = NULL;
+    if (s->itemnames_ru) s->itemnames_ru[count] = NULL;
+    if (s->itemvalues) s->itemvalues[count] = NULL;
+    s->numItems = count;
+    return true;
+}
+
 static void Parse_Spin(menuFrameWork_t *menu, menuType_t type)
 {
+    menuSpinControl_t options = { .generic.type = type };
     menuSpinControl_t *s;
     int c, i, numItems;
     char *status = NULL;
@@ -319,16 +467,17 @@ static void Parse_Spin(menuFrameWork_t *menu, menuType_t type)
         return;
     }
 
-    s = UI_Mallocz(sizeof(*s));
-    s->generic.type = type;
-    s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
-    if (name_ru)
-        s->generic.name_ru = UI_CopyString(name_ru);
-    s->generic.status = UI_CopyString(status);
-    if (status_ru)
-        s->generic.status_ru = UI_CopyString(status_ru);
-    s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
+    const char *name = Cmd_Argv(cmd_optind);
+    const char *cvar = Cmd_Argv(cmd_optind + 1);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        record_filtered_row(menu, "%d:%s", type, cvar);
+        return;
+    }
 
+    s = &options;
     cmd_optind += 2;
     if (strchr(Cmd_ArgsFrom(cmd_optind), '$')) {
         long_args_hack(s, numItems);
@@ -345,11 +494,25 @@ static void Parse_Spin(menuFrameWork_t *menu, menuType_t type)
      * the static label list wouldn't match shape anyway. */
     if (items_ru && s->numItems > 0)
         s->itemnames_ru = parse_items_ru_list(items_ru, s->numItems, Cmd_Argv(0));
+    if (!filter_choices(s, cvar)) {
+        record_filtered_row(menu, "%d:%s", type, cvar);
+        return;
+    }
+
+    s = UI_Malloc(sizeof(*s));
+    *s = options;
+    s->generic.name = UI_CopyString(name);
+    if (name_ru)
+        s->generic.name_ru = UI_CopyString(name_ru);
+    s->generic.status = UI_CopyString(status);
+    if (status_ru)
+        s->generic.status_ru = UI_CopyString(status_ru);
+    s->cvar = Cvar_WeakGet(cvar);
     if (liveupdate) {
         s->generic.flags |= QMF_LIVEUPDATE;
     }
     apply_q2prox_flags(&s->generic, q2prox, q2prox_game);
-    apply_show_if(&s->generic, show_if);
+    apply_show_if(&s->generic, &condition);
     if (refresh_on_change)
         s->generic.flags |= QMF_REFRESH_ON_CHANGE;
     if (refresh_page) {
@@ -362,6 +525,7 @@ static void Parse_Spin(menuFrameWork_t *menu, menuType_t type)
 
 static void Parse_Pairs(menuFrameWork_t *menu)
 {
+    menuSpinControl_t options = { .generic.type = MTYPE_PAIRS };
     menuSpinControl_t *s;
     int c, i, numItems;
     char *status = NULL;
@@ -419,18 +583,22 @@ static void Parse_Pairs(menuFrameWork_t *menu)
         return;
     }
 
-    s = UI_Mallocz(sizeof(*s));
-    s->generic.type = MTYPE_PAIRS;
-    s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
-    if (name_ru)
-        s->generic.name_ru = UI_CopyString(name_ru);
-    s->generic.status = UI_CopyString(status);
-    if (status_ru)
-        s->generic.status_ru = UI_CopyString(status_ru);
-    s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
+    const char *cvar = Cmd_Argv(cmd_optind + 1);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        record_filtered_row(menu, "%d:%s", MTYPE_PAIRS, cvar);
+        return;
+    }
+
+    s = &options;
     if (palette) {
         int count;
         const menu_named_color_t *choices = MenuColors_Palette(&count);
+        const cvar_t *cv = Cvar_FindVar(cvar);
+        const char *original = cv ? cv->default_string : "";
+        const char *current = cv ? cv->string : "";
         /* Factory value stays available even when absent from the common
          * palette; the last entry follows arbitrary console/preset RGB. */
         int extras = numItems / 2;
@@ -442,7 +610,7 @@ static void Parse_Pairs(menuFrameWork_t *menu)
         for (i = 0; i < count+2; i++) {
             s->itemnames[i] = UI_CopyString(i == 0 ? "Original" : i == count+1 ? "Custom" : choices[i-1].en);
             s->itemnames_ru[i] = UI_CopyString(i == 0 ? "Исходный" : i == count+1 ? "Свой" : choices[i-1].ru);
-            s->itemvalues[i] = UI_CopyString(i == 0 ? s->cvar->default_string : i == count+1 ? s->cvar->string : choices[i-1].value);
+            s->itemvalues[i] = UI_CopyString(i == 0 ? original : i == count+1 ? current : choices[i-1].value);
         }
         char **extra_ru = items_ru && extras ? parse_items_ru_list(items_ru, extras, Cmd_Argv(0)) : NULL;
         /* Keep the special "custom"/"global" semantics of existing menus. */
@@ -458,7 +626,7 @@ static void Parse_Pairs(menuFrameWork_t *menu)
             int at=s->numItems-1;
             s->itemnames[at]=UI_CopyString("Custom RGB");
             s->itemnames_ru[at]=UI_CopyString("Свой RGB");
-            s->itemvalues[at]=UI_CopyString(s->cvar->string);
+            s->itemvalues[at]=UI_CopyString(current);
         }
     } else {
         numItems /= 2;
@@ -472,11 +640,25 @@ static void Parse_Pairs(menuFrameWork_t *menu)
         if (items_ru && s->numItems > 0)
             s->itemnames_ru = parse_items_ru_list(items_ru, s->numItems, Cmd_Argv(0));
     }
+    if (!filter_choices(s, cvar)) {
+        record_filtered_row(menu, "%d:%s", MTYPE_PAIRS, cvar);
+        return;
+    }
+
+    s = UI_Malloc(sizeof(*s));
+    *s = options;
+    s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
+    if (name_ru)
+        s->generic.name_ru = UI_CopyString(name_ru);
+    s->generic.status = UI_CopyString(status);
+    if (status_ru)
+        s->generic.status_ru = UI_CopyString(status_ru);
+    s->cvar = Cvar_WeakGet(cvar);
     if (liveupdate) {
         s->generic.flags |= QMF_LIVEUPDATE;
     }
     apply_q2prox_flags(&s->generic, q2prox, q2prox_game);
-    apply_show_if(&s->generic, show_if);
+    apply_show_if(&s->generic, &condition);
     if (refresh_on_change)
         s->generic.flags |= QMF_REFRESH_ON_CHANGE;
     if (refresh_page) {
@@ -582,6 +764,19 @@ static void Parse_Range(menuFrameWork_t *menu)
         return;
     }
 
+    const char *cvar = Cmd_Argv(cmd_optind + 1);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+    float minvalue = Q_atof(Cmd_Argv(cmd_optind + 2));
+    float maxvalue = Q_atof(Cmd_Argv(cmd_optind + 3));
+    float step = Cmd_Argc() - cmd_optind > 4 ? Q_atof(Cmd_Argv(cmd_optind + 4))
+                                            : (maxvalue - minvalue) / SLIDER_RANGE;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        record_filtered_row(menu, "range:%s:%.9g:%.9g:%.9g", cvar, minvalue, maxvalue, step);
+        return;
+    }
+
     s = UI_Mallocz(sizeof(*s));
     s->generic.type = MTYPE_SLIDER;
     s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
@@ -590,14 +785,10 @@ static void Parse_Range(menuFrameWork_t *menu)
     s->generic.status = UI_CopyString(status);
     if (status_ru)
         s->generic.status_ru = UI_CopyString(status_ru);
-    s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
-    s->minvalue = Q_atof(Cmd_Argv(cmd_optind + 2));
-    s->maxvalue = Q_atof(Cmd_Argv(cmd_optind + 3));
-    if (Cmd_Argc() - cmd_optind > 4) {
-        s->step = Q_atof(Cmd_Argv(cmd_optind + 4));
-    } else {
-        s->step = (s->maxvalue - s->minvalue) / SLIDER_RANGE;
-    }
+    s->cvar = Cvar_WeakGet(cvar);
+    s->minvalue = minvalue;
+    s->maxvalue = maxvalue;
+    s->step = step;
     s->valuefmt = UI_CopyString(valuefmt);
     s->valueprecision = precision;
     s->displayscale = displayscale;
@@ -610,7 +801,7 @@ static void Parse_Range(menuFrameWork_t *menu)
         s->generic.flags |= QMF_LIVEUPDATE;
     }
     apply_q2prox_flags(&s->generic, q2prox, q2prox_game);
-    apply_show_if(&s->generic, show_if);
+    apply_show_if(&s->generic, &condition);
     if (refresh_on_change)
         s->generic.flags |= QMF_REFRESH_ON_CHANGE;
     if (refresh_page) {
@@ -753,6 +944,14 @@ static void Parse_Action(menuFrameWork_t *menu)
         !strcmp(Cmd_Argv(cmd_optind + 2), "q2prox_mapgen"))
         return;
 #endif
+    const char *action = Cmd_ArgsFrom(cmd_optind + 1);
+    if (Cmd_ActionHidden(action))
+        return;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        record_filtered_row(menu, "action:%s", action);
+        return;
+    }
 
     a = UI_Mallocz(sizeof(*a));
     a->generic.type = MTYPE_ACTION;
@@ -764,11 +963,11 @@ static void Parse_Action(menuFrameWork_t *menu)
     a->generic.status = UI_CopyString(status);
     if (status_ru)
         a->generic.status_ru = UI_CopyString(status_ru);
-    a->cmd = UI_CopyString(Cmd_ArgsFrom(cmd_optind + 1));
+    a->cmd = UI_CopyString(action);
     a->refresh = refresh;
     apply_text_style(&a->generic, text_color, bold, Cmd_Argv(0));
     apply_q2prox_flags(&a->generic, q2prox, q2prox_game);
-    apply_show_if(&a->generic, show_if);
+    apply_show_if(&a->generic, &condition);
 
     Menu_AddItem(menu, a);
 }
@@ -809,13 +1008,17 @@ static void Parse_Bitmap(menuFrameWork_t *menu)
         return;
     }
 
+    const char *action = Cmd_ArgsFrom(cmd_optind + 1);
+    if (Cmd_ActionHidden(action))
+        return;
+
     b = UI_Mallocz(sizeof(*b));
     b->generic.type = MTYPE_BITMAP;
     b->generic.activate = Activate;
     b->generic.status = UI_CopyString(status);
     if (status_ru)
         b->generic.status_ru = UI_CopyString(status_ru);
-    b->cmd = UI_CopyString(Cmd_ArgsFrom(cmd_optind + 1));
+    b->cmd = UI_CopyString(action);
     b->pics[0] = R_RegisterPic(Cmd_Argv(cmd_optind));
     if (!altname)
         altname = va("%s_sel", Cmd_Argv(cmd_optind));
@@ -887,6 +1090,15 @@ static void Parse_Bind(menuFrameWork_t *menu)
         return;
     }
 
+    const char *action = Cmd_ArgsFrom(cmd_optind + 1);
+    if (Cmd_ActionHidden(action))
+        return;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        record_filtered_row(menu, "bind:%s", action);
+        return;
+    }
+
     k = UI_Mallocz(sizeof(*k));
     k->generic.type = MTYPE_KEYBIND;
     k->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
@@ -896,12 +1108,12 @@ static void Parse_Bind(menuFrameWork_t *menu)
     k->generic.status = UI_CopyString(status);
     if (status_ru)
         k->generic.status_ru = UI_CopyString(status_ru);
-    k->cmd = UI_CopyString(Cmd_ArgsFrom(cmd_optind + 1));
+    k->cmd = UI_CopyString(action);
     k->altstatus = UI_CopyString(altstatus);
     if (altstatus_ru)
         k->altstatus_ru = UI_CopyString(altstatus_ru);
     apply_q2prox_flags(&k->generic, q2prox, false);
-    apply_show_if(&k->generic, show_if);
+    apply_show_if(&k->generic, &condition);
 
     Menu_AddItem(menu, k);
 }
@@ -945,6 +1157,10 @@ static void Parse_Chord(menuFrameWork_t *menu)
         return;
     }
 
+    const char *cvar = Cmd_Argv(cmd_optind + 1);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+
     k = UI_Mallocz(sizeof(*k));
     k->generic.type = MTYPE_KEYBIND;
     k->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
@@ -954,7 +1170,7 @@ static void Parse_Chord(menuFrameWork_t *menu)
     k->generic.status = UI_CopyString(status);
     if (status_ru)
         k->generic.status_ru = UI_CopyString(status_ru);
-    k->chord_cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
+    k->chord_cvar = Cvar_WeakGet(cvar);
     k->altstatus = UI_CopyString(altstatus);
     if (altstatus_ru)
         k->altstatus_ru = UI_CopyString(altstatus_ru);
@@ -1092,6 +1308,16 @@ static void Parse_Toggle(menuFrameWork_t *menu)
         type = MTYPE_BITFIELD;
     }
 
+    const char *cvar = Cmd_Argv(cmd_optind + 1);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+    unsigned mask = 1U << bit;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        record_filtered_row(menu, "%d:%s:%d:%d", type, cvar, (int)mask, negate);
+        return;
+    }
+
     s = UI_Mallocz(sizeof(*s));
     s->generic.type = type;
     s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
@@ -1100,18 +1326,18 @@ static void Parse_Toggle(menuFrameWork_t *menu)
     s->generic.status = UI_CopyString(status);
     if (status_ru)
         s->generic.status_ru = UI_CopyString(status_ru);
-    s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
+    s->cvar = Cvar_WeakGet(cvar);
     s->itemnames = (char **)yes_no_names;
     s->numItems = 2;
     if (items_ru)
         s->itemnames_ru = parse_items_ru_list(items_ru, 2, Cmd_Argv(0));
     s->negate = negate;
-    s->mask = 1U << bit;
+    s->mask = mask;
     if (liveupdate) {
         s->generic.flags |= QMF_LIVEUPDATE;
     }
     apply_q2prox_flags(&s->generic, q2prox, q2prox_game);
-    apply_show_if(&s->generic, show_if);
+    apply_show_if(&s->generic, &condition);
     if (refresh_on_change)
         s->generic.flags |= QMF_REFRESH_ON_CHANGE;
     if (refresh_page) {
@@ -1199,6 +1425,16 @@ static void Parse_Field(menuFrameWork_t *menu)
         }
     }
 
+    const char *cvar = Cmd_Argv(center ? cmd_optind : cmd_optind + 1);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        if (!center)
+            record_filtered_row(menu, "%d:%s", MTYPE_FIELD, cvar);
+        return;
+    }
+
     f = UI_Mallocz(sizeof(*f));
     f->generic.type = MTYPE_FIELD;
     f->generic.name = center ? NULL : UI_CopyString(Cmd_Argv(cmd_optind));
@@ -1209,9 +1445,9 @@ static void Parse_Field(menuFrameWork_t *menu)
         f->generic.status_ru = UI_CopyString(status_ru);
     f->generic.flags = flags;
     apply_q2prox_flags(&f->generic, q2prox, q2prox_game);
-    apply_show_if(&f->generic, show_if);
+    apply_show_if(&f->generic, &condition);
     (void)refresh_on_change;
-    f->cvar = Cvar_WeakGet(Cmd_Argv(center ? cmd_optind : cmd_optind + 1));
+    f->cvar = Cvar_WeakGet(cvar);
     f->width = width;
 
     Menu_AddItem(menu, f);
@@ -1296,6 +1532,17 @@ static void Parse_CustomPresetName(menuFrameWork_t *menu)
         return;
     }
 
+    const avfx_custom_preset_scope_t scope = musical
+        ? (global_scope ? AVFX_CUSTOM_PRESET_MUSIC_GLOBAL
+                        : AVFX_CUSTOM_PRESET_MUSIC_MOD)
+        : (global_scope ? AVFX_CUSTOM_PRESET_GLOBAL : AVFX_CUSTOM_PRESET_MOD);
+    const char *cvar = visibility ? CL_VisibilityPreset_SlotNameCvar(slot)
+        : lighting ? CL_LightingPreset_SlotNameCvar(slot)
+        : contact ? CL_AVFX_ContactPreset_SlotNameCvar(slot)
+        : CL_AVFX_CustomPresetNameCvarScoped(scope, slot);
+    if (Q2PROX_NameHidden(cvar))
+        return;
+
     menuField_t *f = UI_Mallocz(sizeof(*f));
     f->generic.type = MTYPE_FIELD;
     f->generic.id = slot;
@@ -1321,13 +1568,7 @@ static void Parse_CustomPresetName(menuFrameWork_t *menu)
     if (contact)
         f->generic.flags |= QMF_AVFX_CONTACT_PRESET_NAME;
     apply_text_style(&f->generic, text_color, bold, Cmd_Argv(0));
-    const avfx_custom_preset_scope_t scope = musical
-        ? (global_scope ? AVFX_CUSTOM_PRESET_MUSIC_GLOBAL
-                        : AVFX_CUSTOM_PRESET_MUSIC_MOD)
-        : (global_scope ? AVFX_CUSTOM_PRESET_GLOBAL : AVFX_CUSTOM_PRESET_MOD);
-    f->cvar = Cvar_WeakGet(visibility ? CL_VisibilityPreset_SlotNameCvar(slot) : lighting ? CL_LightingPreset_SlotNameCvar(slot) : contact
-        ? CL_AVFX_ContactPreset_SlotNameCvar(slot)
-        : CL_AVFX_CustomPresetNameCvarScoped(scope, slot));
+    f->cvar = Cvar_WeakGet(cvar);
     f->width = 32;
 
     Menu_AddItem(menu, f);
@@ -1388,6 +1629,14 @@ static void Parse_Blank(menuFrameWork_t *menu, bool section)
         }
     }
 
+    const char *name = Cmd_Argv(cmd_optind);
+    show_if_t condition = parse_show_if(show_if);
+    if (show_if_hidden(&condition)) {
+        if (*name)
+            record_filtered_row(menu, "link:%d:%s", MTYPE_SEPARATOR, name);
+        return;
+    }
+
     s = UI_Mallocz(sizeof(*s));
     s->generic.type = MTYPE_SEPARATOR;
 
@@ -1405,7 +1654,7 @@ static void Parse_Blank(menuFrameWork_t *menu, bool section)
         s->generic.flags |= QMF_SECTION_HEADER;
     apply_text_style(&s->generic, text_color, bold, Cmd_Argv(0));
     apply_q2prox_flags(&s->generic, q2prox, q2prox_game);
-    apply_show_if(&s->generic, show_if);
+    apply_show_if(&s->generic, &condition);
     if (refresh_on_change)
         s->generic.flags |= QMF_REFRESH_ON_CHANGE;
 
@@ -1520,14 +1769,21 @@ static void Parse_Banner(menuFrameWork_t *menu)
 static bool Parse_File(const char *path, int depth);
 static void Parse_InjectBlock(const char *parent, int order, char **data_ptr);
 
+static bool begin_hidden(const char *name)
+{
+#if !USE_MAPGEN
+    if (!strcmp(name, "q2prox_mapgen"))
+        return true;
+#endif
+    return Q2PROX_NameHidden(name);
+}
+
 static bool Parse_File_Ext(const char *path, int depth)
 {
     char *raw, *data, *p, *cmd;
     int argc;
     menuFrameWork_t *menu = NULL;
-#if !USE_MAPGEN
-    bool skip_mapgen = false;
-#endif
+    const char *skip_until = NULL;
     int ret;
 
     ret = FS_LoadFile(path, (void **)&raw);
@@ -1554,7 +1810,7 @@ static bool Parse_File_Ext(const char *path, int depth)
      * line itself still cannot be parsed; this is purely a diagnostic
      * so PO/dev can shorten the status text in source. */
     int avfx_line_no = 0;
-    while (*data) {
+    while (data && *data) {
         avfx_line_no++;
         p = strchr(data, '\n');
         if (p) {
@@ -1579,24 +1835,25 @@ static bool Parse_File_Ext(const char *path, int depth)
         Cmd_TokenizeString(data, true);
 
         argc = Cmd_Argc();
-#if !USE_MAPGEN
         if (argc) {
             cmd = Cmd_Argv(0);
-            if (!menu && !strcmp(cmd, "begin") &&
-                !strcmp(Cmd_Argv(1), "q2prox_mapgen"))
-                skip_mapgen = true;
-            if (skip_mapgen) {
-                if (!strcmp(cmd, "end"))
-                    skip_mapgen = false;
-                /* Use the ordinary cursor-advance path below, not continue. */
+            if (!menu && !skip_until) {
+                if (!strcmp(cmd, "begin") && begin_hidden(Cmd_Argv(1)))
+                    skip_until = "end";
+                else if (!strcmp(cmd, "inject") && Q2PROX_NameHidden(Cmd_Argv(1)))
+                    skip_until = "endinject";
+            }
+            if (skip_until) {
+                if (!strcmp(cmd, skip_until))
+                    skip_until = NULL;
                 argc = 0;
             }
         }
-#endif
         if (argc) {
             cmd = Cmd_Argv(0);
             if (menu) {
                 if (!strcmp(cmd, "end")) {
+                    finish_filtered_rows(menu, menu->name);
                     if (menu->nitems) {
                         List_Append(&ui_menus, &menu->entry);
                     } else {
@@ -1661,6 +1918,7 @@ static bool Parse_File_Ext(const char *path, int depth)
                         Com_WPrintf("Expected menu name after '%s'\n", cmd);
                         break;
                     }
+                    forget_filtered_page(s);
                     menu = UI_FindMenu(s);
                     if (menu) {
                         List_Remove(&menu->entry);
@@ -1738,6 +1996,7 @@ static bool Parse_File_Ext(const char *path, int depth)
 
     if (menu) {
         Com_WPrintf("Menu entry without 'end' terminator\n");
+        finish_filtered_rows(menu, NULL);
         menu->free(menu);
     }
 
@@ -1864,6 +2123,7 @@ static void UI_ProcessInjections(void)
     for (int i = 0; i < s_num_injects; i++) {
         inject_entry_t *inj = &s_injects[i];
         menuFrameWork_t *parent = UI_FindMenu(inj->parent);
+        finish_filtered_rows(inj->temp_menu, parent ? parent->name : NULL);
         if (!parent) {
             Com_WPrintf("inject: menu '%s' not found\n", inj->parent);
             if (inj->temp_menu->free)
@@ -1971,16 +2231,29 @@ static bool ui_menu_file_exists(const char *path)
  *   - item lookup via case-sensitive Q_strcmp on item->name (the EN
  *     label in the menu file);
  *   - items-ru: target item must be a Spin / Pairs / Toggle whose
- *     numItems matches the RU label list count, otherwise warn and
+ *     original item count matches the RU label list count, otherwise warn and
  *     skip (keep EN labels).
  *
  * Missing target menu / item warns once; never errors out the loader.
  * Never modifies the English label or the source menu file.
  */
-static char **dup_items_ru_list(const char *list, int expected,
-                                const char *target)
+static char **localize_choices(const char *list, const menuSpinControl_t *s, const char *target)
 {
-    return parse_items_ru_list(list, expected, target);
+    const menuChoiceSource_t *source = s->choice_source;
+    char **labels = parse_items_ru_list(list, source ? source->count : s->numItems, target);
+    if (!source || !labels)
+        return labels;
+
+    int kept = 0;
+    for (int i = 0; i < source->count; i++) {
+        if (kept < s->numItems && source->indices[kept] == i) {
+            labels[kept++] = labels[i];
+        } else {
+            Z_Free(labels[i]);
+        }
+    }
+    labels[kept] = NULL;
+    return labels;
 }
 
 static menuCommon_t *find_item_by_name(menuFrameWork_t *menu, const char *name)
@@ -2039,22 +2312,31 @@ static void Localize_Apply(menuFrameWork_t *menu, const char *cmd)
         menuSpinControl_t *s = (menuSpinControl_t *)it;
         // A long bilingual selector may span several localization lines.
         if (range) {
+            const menuChoiceSource_t *source = s->choice_source;
+            int original_count = source ? source->count : s->numItems;
             char *end;
             long first = strtol(Cmd_Argv(2), &end, 10);
             if (Cmd_Argc() != 4 || !*Cmd_Argv(2) || *end || first < 0 ||
-                first >= s->numItems || !*ru_list) return;
+                first >= original_count || !*ru_list) return;
             int count = 1;
             for (const char *p = ru_list; *p; p++)
                 if (*p == '|') count++;
-            if (count > s->numItems - first) return;
+            if (count > original_count - first) return;
             char **labels = parse_items_ru_list(ru_list, count, en);
             if (!labels) return;
-            if (!s->itemnames_ru)
-                s->itemnames_ru = UI_Mallocz((s->numItems + 1) * sizeof(*labels));
-            for (int i = 0; i < count; i++) {
-                Z_Free(s->itemnames_ru[first+i]);
-                s->itemnames_ru[first+i] = labels[i];
+            for (int i = 0; i < s->numItems; i++) {
+                int original_index = source ? source->indices[i] : i;
+                int offset = original_index - (int)first;
+                if (offset < 0 || offset >= count)
+                    continue;
+                if (!s->itemnames_ru)
+                    s->itemnames_ru = UI_Mallocz((s->numItems + 1) * sizeof(*labels));
+                Z_Free(s->itemnames_ru[i]);
+                s->itemnames_ru[i] = labels[offset];
+                labels[offset] = NULL;
             }
+            for (int i = 0; i < count; i++)
+                Z_Free(labels[i]);
             Z_Free(labels);
             return;
         }
@@ -2064,7 +2346,7 @@ static void Localize_Apply(menuFrameWork_t *menu, const char *cmd)
             Z_Free(s->itemnames_ru);
             s->itemnames_ru = NULL;
         }
-        s->itemnames_ru = dup_items_ru_list(ru_list, s->numItems, en);
+        s->itemnames_ru = localize_choices(ru_list, s, en);
         return;
     }
     Com_DPrintf("Q2PRO-X menu: localize %s: unknown directive '%s'\n",
@@ -2266,6 +2548,8 @@ static bool UI_LoadScript_Guided(void)
     // No sibling overlays, no inject processing in guided mode — the
     // standalone file is the whole tree. Discard any inject blocks that
     // may have slipped in (defensive; the file shouldn't contain any).
+    for (int i = 0; i < s_num_injects; i++)
+        finish_filtered_rows(s_injects[i].temp_menu, NULL);
     s_num_injects = 0;
 
     /* Q2PRO-X 2026-04-26: same RU localization sidecar applies in

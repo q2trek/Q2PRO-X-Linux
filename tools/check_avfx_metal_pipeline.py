@@ -155,7 +155,7 @@ def main():
     for name,variant,expected in cases:
         c=args.out/'pipeline.c';exe=args.out/'pipeline.exe'
         c.write_text(variant,encoding='utf-8')
-        r=subprocess.run(['gcc','-std=gnu11','-O1','-I',str(ROOT/'src/client'),str(c),'-o',str(exe)],capture_output=True,text=True)
+        r=subprocess.run(['gcc','-std=gnu11','-O1','-I',str(ROOT/'src/client'),str(c),'-lm','-o',str(exe)],capture_output=True,text=True)
         if r.returncode:
             print(r.stdout,r.stderr);return 1 # compiler error is never RED proof
         run=subprocess.run([str(exe)],capture_output=True,text=True)

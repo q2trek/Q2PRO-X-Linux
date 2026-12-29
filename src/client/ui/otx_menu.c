@@ -12,6 +12,7 @@ run console text, programs or URLs.
 #include "ui.h"
 #include "../client.h"
 #include "../otx_host.h"
+#include "client/q2prox_feature.h"
 #include "client/ru_input.h"
 
 #define OTX_POOL        12
@@ -1911,6 +1912,8 @@ static void otx_search_rows(otx_page_t *temp, const char *section, ui_search_loc
 
 void UI_OTXSearchCatalog(void)
 {
+    if (!Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL))
+        return;
     bool ru = CL_MenuRussianDisplayEnabled();
     ui_search_location_t loc = {.page = -1, .row = -1, .subject = -1, .revision = otx.generation};
     UI_SearchCatalogRow("OpenTDM-X", "OpenTDM-X updates", "Обновления OpenTDM-X", NULL, loc, otx_search_open);
@@ -1961,6 +1964,8 @@ void UI_OTXSearchCatalog(void)
 
 void UI_OTXInit(void)
 {
+    if (!Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL))
+        return;
     static char root_name[] = "opentdm_x";
     page_setup(&otx_root, root_name);
     List_Append(&ui_menus, &otx_root.m.entry);
@@ -1972,6 +1977,8 @@ void UI_OTXInit(void)
 
 void UI_OTXShutdown(void)
 {
+    if (!Q2PROX_FeatureAvailable(QFEAT_OTX_LOCAL))
+        return;
     Cmd_RemoveCommand("otx_page");
     page_clear(&otx_root);
     for (int k = 0; k < OTX_POOL; k++)

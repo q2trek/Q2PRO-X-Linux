@@ -1,0 +1,648 @@
+# kind	file	function	operation	operand	count
+# Classification: docs/porting/portability-audit.md
+long	inc/client/client.h	<file>	unsigned long	native_error	1
+long	inc/client/curl_protocols.h	CL_CurlSetHttpProtocols	long	mask	1
+long	inc/client/video.h	<file>	unsigned long	native	1
+long	inc/common/files.h	<file>	FS_EasyWriteFile	const void *data, size_t len	1
+long	inc/common/files.h	<file>	FS_Write	const void *buffer, size_t len	1
+long	inc/common/files.h	<file>	FS_WriteFile	const void *data, size_t len	1
+long	inc/common/files.h	<file>	unsigned long	Q2PROX_FS_LastReplaceError	1
+long	inc/common/files.h	<file>	unsigned long	e	2
+long	inc/common/msg.h	<file>	MSG_WriteData	const void *data, size_t len	1
+long	inc/common/msg.h	MSG_FlushTo	SZ_Write	msg_write.data, msg_write.cursize	1
+long	inc/common/sizebuf.h	<file>	SZ_Write	const void *data, size_t len	1
+long	inc/shared/shared.h	Q_log2	unsigned long	index	1
+long	src/client/arena_hud.c	load_best	long	v	1
+long	src/client/arena_hud.c	load_best	strtol	s, 10	1
+long	src/client/arena_hud.c	load_best	strtoul	s, 16	1
+long	src/client/ascii.c	SCR_ScoreShot_f	FS_Write	buffer, sizeof(buffer)	1
+long	src/client/avfx.c	CL_AVFX_AddFrameVisuals	unsigned long long	-	3
+long	src/client/avfx.c	avfx_custom_preset_rewrite_name_	FS_Write	line, line_len	1
+long	src/client/avfx.c	avfx_info_f	unsigned long long	-	1
+long	src/client/avfx.c	avfx_perf_snapshot_f	unsigned long long	-	161
+long	src/client/avfx.c	avfx_perf_snapshot_f	unsigned long long	avg	1
+long	src/client/avfx.c	avfx_perf_snapshot_f	unsigned long long	total	1
+long	src/client/avfx_preset_generator.c	apg_generate	unsigned long long	-	2
+long	src/client/avfx_preset_generator.c	apg_hash_f	unsigned long long	-	1
+long	src/client/avfx_preset_generator.c	apg_roundtrip_begin_f	FS_Write	text, strlen(text)	1
+long	src/client/avfx_preset_generator.c	apg_roundtrip_begin_f	unsigned long long	-	2
+long	src/client/avfx_preset_generator.c	apg_roundtrip_end_f	unsigned long long	-	2
+long	src/client/avfx_surface_drawing.c	CL_AvfxSurfaceDrawing_CommitDatasetForPresetSave	FS_Write	data, len	1
+long	src/client/avfx_surface_drawing.c	drawing_cmd_fixture_	format	%ld	8
+long	src/client/avfx_surface_drawing.c	drawing_cmd_fixture_	long	deep	1
+long	src/client/avfx_surface_drawing.c	drawing_cmd_fixture_	long	inside	1
+long	src/client/avfx_surface_drawing.c	drawing_cmd_fixture_paint_	format	%ld	2
+long	src/client/avfx_surface_drawing.c	drawing_cmd_fixture_paint_	long	n	2
+long	src/client/avfx_surface_drawing.c	drawing_copy_file_	fwrite	buf, 1, got	1
+long	src/client/avfx_surface_drawing.c	drawing_load_	FS_WriteFile	data, len	1
+long	src/client/avfx_surface_drawing.c	drawing_mat_save_	FS_Write	bytes, len - (drawing_mat_inject_(2) ? 7 : 0)	1
+long	src/client/avfx_surface_drawing.c	drawing_save_work_cb_	fwrite	bytes, 1, len - (drawing_save_inject_(job, 2) ? 7 : 0)	1
+long	src/client/avfx_surface_drawing.c	drds_clear_all_maps_	FS_Write	desc, dlen	1
+long	src/client/avfx_surface_drawing.c	drds_clear_write_journal_	FS_Write	buf, used	1
+long	src/client/avfx_surface_drawing.c	drds_commit_	FS_Write	buf, len	1
+long	src/client/avfx_surface_drawing.c	fxds_make_local_	FS_WriteFile	bytes, len	1
+long	src/client/avfx_surface_volumes.c	sv_clear_all_maps_	FS_Write	desc, dlen	1
+long	src/client/avfx_surface_volumes.c	sv_clear_write_journal_	FS_Write	buf, used	1
+long	src/client/avfx_surface_volumes.c	sv_ds_commit_	FS_Write	buf, len	1
+long	src/client/avfx_surface_volumes.c	sv_info_f	unsigned long long	-	1
+long	src/client/avfx_surface_volumes.c	sv_preset_persist_dataset_	FS_Write	buf, len	1
+long	src/client/avfx_surface_volumes.c	sv_shape_save_	FS_Write	bytes, sizeof(bytes)	1
+long	src/client/avfx_surface_volumes.c	sv_write_sidecar_	FS_Write	bytes, len - (sv_save_inject_(2) ? 7 : 0)	1
+long	src/client/console.c	Con_DrawSolidConsole	long	-	1
+long	src/client/console.c	Con_Dump_f	FS_Write	buffer, out	1
+long	src/client/demo.c	CL_EmitDemoFrame	SZ_Write	msg_write.data, msg_write.cursize	1
+long	src/client/demo.c	CL_EmitDemoSnapshot	MSG_WriteData	to, len	1
+long	src/client/demo.c	CL_Record_f	MSG_WriteData	s, len	1
+long	src/client/demo.c	CL_Stop_f	FS_Write	&msglen, 4	1
+long	src/client/demo.c	CL_WriteDemoMessage	FS_Write	&msglen, 4	1
+long	src/client/demo.c	CL_WriteDemoMessage	FS_Write	buf->data, buf->cursize	1
+long	src/client/demo.c	emit_delta_frame	MSG_WriteData	to->areabits, to->areabytes	1
+long	src/client/demo.c	resume_record	SZ_Write	s, len	1
+long	src/client/demo_browser.c	DB_Fixture_f	long long	-	1
+long	src/client/demo_browser.c	db_format_size	long long	-	1
+long	src/client/demo_library.c	DLI_FormatInfo	long long	-	3
+long	src/client/demo_library.c	DLI_Frame	long long	-	1
+long	src/client/demo_library.c	dli_cache_save	FS_Write	out.data, out.len	1
+long	src/client/download.c	inflate_udp_download	format	%lu	1
+long	src/client/download.c	write_udp_download	FS_Write	data, size	1
+long	src/client/frag_feed.c	FragFeed_OnServerStatus	long	flags	1
+long	src/client/frag_feed.c	FragFeed_OnServerStatus	strtol	value, 10	1
+long	src/client/frame_capture.inc	CL_FrameCapture_Start_f	unsigned long long	-	1
+long	src/client/frame_capture.inc	CL_FrameCapture_Stop_f	unsigned long long	-	1
+long	src/client/game_stats_layout.c	GSL_Parse	long	open	1
+long	src/client/game_stats_layout.c	GSL_Parse	long	parsed	1
+long	src/client/game_stats_layout.c	GSL_Parse	long	sort_col	1
+long	src/client/game_stats_layout.c	GSL_Parse	long	sort_desc	1
+long	src/client/game_stats_layout.c	GSL_Parse	long	tab	1
+long	src/client/game_stats_layout.c	GSL_Parse	strtol	f, 10	4
+long	src/client/game_stats_layout.c	GSL_Parse	strtol	tok, 10	1
+long	src/client/game_stats_layout.c	GSL_Parse	strtoul	mask_text, 10	1
+long	src/client/game_stats_layout.c	GSL_Parse	unsigned long	parsed	1
+long	src/client/game_stats_overlay.c	gs_data_row	long long	-	2
+long	src/client/gtv.c	CL_GTV_EmitFrame	SZ_Write	msg_write.data, msg_write.cursize	1
+long	src/client/gtv.c	CL_GTV_WriteMessage	SZ_Write	data + 1, len - 1	2
+long	src/client/gtv.c	CL_GTV_WriteMessage	SZ_Write	data, len	2
+long	src/client/gtv.c	emit_gamestate	MSG_WriteData	string, length	1
+long	src/client/http.c	<file>	long	response	1
+long	src/client/http.c	HTTP_FetchFile	long	response	1
+long	src/client/http.c	http_strerror	format	%ld	1
+long	src/client/http.c	process_downloads	long	response	1
+long	src/client/input.c	CL_SendUserinfo	MSG_WriteData	userinfo, len + 1	1
+long	src/client/lighting_preset.c	lp_rewrite_slot_name	FS_Write	p, n	1
+long	src/client/live_item_timer_auth.c	au_http_pump	long	code	1
+long	src/client/live_item_timer_auth.c	au_http_start	long	-	3
+long	src/client/live_item_timers.c	lit_draw_strip	long long	-	3
+long	src/client/live_item_timers.c	lit_draw_strip	long long	el	1
+long	src/client/main.c	<file>	unsigned long	native_error	1
+long	src/client/main.c	CL_DisconnectInternal	MSG_WriteData	"disconnect", 11	1
+long	src/client/main.c	Q2PROX_RestoreTargetFromBackupIfNeeded	FS_Write	btext, (size_t)blen	1
+long	src/client/main.c	dump_program	FS_EasyWriteFile	text, strlen(text)	1
+long	src/client/main.c	q2prox_cfg_fault_fixture_f	unsigned long	expected_native	1
+long	src/client/main.c	q2prox_cfg_save_target_	format	%lu	1
+long	src/client/main.c	q2prox_prune_rejected	long	ts	2
+long	src/client/main.c	q2prox_prune_rejected	long	v	1
+long	src/client/main.c	q2prox_prune_rejected	strtol	dash + 1, 10	1
+long	src/client/main.c	q2prox_rotate_backups	FS_Write	cur, (size_t)cur_len	1
+long	src/client/main.c	q2prox_scopefx_write_raw_	FS_Write	data, len	1
+long	src/client/main.c	q2prox_write_atomic_result_	FS_Write	tmp_text, (size_t)tmp_len	1
+long	src/client/mapgen_client.c	lay_out_donor	fwrite	data, 1, (size_t)len	1
+long	src/client/mapgen_client.c	mapgen_again_f	long	size	1
+long	src/client/network_god.c	ng_cmd_apply	strtoul	Cmd_Argv(1), 10	1
+long	src/client/network_god.c	ng_cmd_info	unsigned long long	-	31
+long	src/client/network_god.c	ng_report_write	FS_Write	text, len	1
+long	src/client/network_god_core.c	ng_fmt_int_text	long	-	1
+long	src/client/network_god_hostnet.c	ng_hostnet_physical_carriers	long	-	2
+long	src/client/network_god_hostnet.c	ng_hostnet_physical_carriers	long	hi	1
+long	src/client/network_god_lab.c	NG_Lab_Info_f	unsigned long long	-	8
+long	src/client/network_god_overlay.c	ng_build_lab	unsigned long long	-	3
+long	src/client/network_god_overlay.c	ng_build_summary	unsigned long long	-	4
+long	src/client/network_god_report.c	NG_Report_BuildJson	unsigned long long	-	27
+long	src/client/network_god_report.c	NG_Report_BuildText	unsigned long long	-	19
+long	src/client/online_music.c	OnlineMusic_HttpGetText	long	connect_to	1
+long	src/client/online_music.c	OnlineMusic_HttpGetText	long	total_to	1
+long	src/client/online_music.c	OnlineMusic_HttpProbeRange	long	code	1
+long	src/client/online_music.c	OnlineMusic_HttpProbeRange	long	connect_to	1
+long	src/client/online_music.c	OnlineMusic_HttpProbeRange	long	total_to	1
+long	src/client/online_music_promodj.c	decode_entities	long	cp	1
+long	src/client/online_music_promodj.c	decode_entities	strtol	digits, base	1
+long	src/client/opentdm_team_hud.c	oth_parse_id_view_line	long	v	1
+long	src/client/opentdm_team_hud.c	oth_parse_id_view_line	strtol	p, 10	1
+long	src/client/otx_archive.c	<file>	_write	(b), (unsigned)(n)	1
+long	src/client/otx_archive.c	<file>	long	cancel	2
+long	src/client/otx_archive.c	<file>	long	flag	1
+long	src/client/otx_archive.c	<file>	otx_write_	b, n	2
+long	src/client/otx_archive.c	<file>	write	(b), (n)	1
+long	src/client/otx_archive.c	otx_write_all_	otx_write_	p, n	1
+long	src/client/otx_archive.c	otx_zip_copy_	format	%08lx	2
+long	src/client/otx_archive.c	otx_zip_copy_	format	%lu	2
+long	src/client/otx_archive.c	otx_zip_copy_	uLong	crc	1
+long	src/client/otx_archive.c	otx_zip_copy_	unsigned long	-	4
+long	src/client/otx_archive.c	otx_zip_parse_entry_	format	%lu	6
+long	src/client/otx_archive.c	otx_zip_parse_entry_	unsigned long	-	6
+long	src/client/otx_archive.c	otx_zip_run_	format	%lu	4
+long	src/client/otx_archive.c	otx_zip_run_	unsigned long	-	4
+long	src/client/otx_archive.h	<file>	long	cancel	2
+long	src/client/otx_host.c	<file>	OTX_WriteAtomic	const char *data, size_t len	1
+long	src/client/otx_host.c	OTX_MapEnsureClient	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.c	OTX_PrepareSessionMaps	OTX_WriteAtomic	data, len	2
+long	src/client/otx_host.c	OTX_WriteAtomic	format	%lu	1
+long	src/client/otx_host.c	OTX_WriteAtomic	fwrite	data, 1, len	2
+long	src/client/otx_host.c	OTX_WriteSnapshot	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.c	otx_copy_map	fwrite	buf, 1, read	2
+long	src/client/otx_host.c	otx_migrate	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.c	otx_preset_duplicate	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.c	otx_read_preset	format	%lx	1
+long	src/client/otx_host.c	otx_record_map	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.c	otx_rewrite_preset	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.c	otx_save_meta	OTX_WriteAtomic	w.buf, w.len	2
+long	src/client/otx_host.c	otx_write_preset	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_host.h	<file>	OTX_WriteAtomic	const char *data, size_t len	1
+long	src/client/otx_json.c	<file>	long long	v	2
+long	src/client/otx_json.c	OJ_LoadFile	long	len	1
+long	src/client/otx_json.c	oj_decode	strtoul	hex, 16	2
+long	src/client/otx_json.h	<file>	long long	v	2
+long	src/client/otx_schedule.c	<file>	long	days_from_civil	1
+long	src/client/otx_schedule.c	<file>	long	z	1
+long	src/client/otx_schedule.c	OTX_ScheduleInterval	format	%ld	1
+long	src/client/otx_schedule.c	OTX_ScheduleInterval	long	day	1
+long	src/client/otx_schedule.c	civil_from_days	long	doe	1
+long	src/client/otx_schedule.c	civil_from_days	long	doy	1
+long	src/client/otx_schedule.c	civil_from_days	long	era	1
+long	src/client/otx_schedule.c	civil_from_days	long	mp	1
+long	src/client/otx_schedule.c	civil_from_days	long	yoe	1
+long	src/client/otx_schedule.c	days_from_civil	long	doe	1
+long	src/client/otx_schedule.c	days_from_civil	long	doy	1
+long	src/client/otx_schedule.c	days_from_civil	long	era	1
+long	src/client/otx_schedule.c	days_from_civil	long	yoe	1
+long	src/client/otx_session.c	OTX_SessionFrame	format	%lu	1
+long	src/client/otx_session.c	session_free_port	strtoul	seed + 24, 16	1
+long	src/client/otx_session.c	session_free_port	strtoul	ss.id + 24, 16	1
+long	src/client/otx_session.c	session_ipc_compatible	long	low	1
+long	src/client/otx_session.c	session_ipc_compatible	strtol	max->str, 10	1
+long	src/client/otx_session.c	session_ipc_compatible	strtol	min->str, 10	1
+long	src/client/otx_session.c	session_launch	format	%lu	3
+long	src/client/otx_session.c	session_launch	unsigned long	-	1
+long	src/client/otx_session.c	session_wake	write	"", 1	1
+long	src/client/otx_update.c	<file>	long	InterlockedCompareExchange	1
+long	src/client/otx_update.c	<file>	long	InterlockedExchange	1
+long	src/client/otx_update.c	<file>	long	LONG	1
+long	src/client/otx_update.c	<file>	long	c	1
+long	src/client/otx_update.c	<file>	long	cancel	2
+long	src/client/otx_update.c	<file>	long	p	2
+long	src/client/otx_update.c	<file>	long	retry_after	1
+long	src/client/otx_update.c	<file>	long	up_http_get	1
+long	src/client/otx_update.c	<file>	long	v	1
+long	src/client/otx_update.c	<file>	long	x	1
+long	src/client/otx_update.c	up_activate_staged	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_update.c	up_activate_staged	format	%lu	1
+long	src/client/otx_update.c	up_finish	fwrite	up.result_list, 1, strlen(up.result_list)	1
+long	src/client/otx_update.c	up_finish	long long	-	2
+long	src/client/otx_update.c	up_http_get	long	status	1
+long	src/client/otx_update.c	up_install_bundle	format	%08lx	1
+long	src/client/otx_update.c	up_job_check	format	%ld	2
+long	src/client/otx_update.c	up_job_check	long	status	1
+long	src/client/otx_update.c	up_job_download	format	%ld	2
+long	src/client/otx_update.c	up_job_download	long	status	2
+long	src/client/otx_update.c	up_job_download	long long	-	2
+long	src/client/otx_update.c	up_relaunch	format	%lu	2
+long	src/client/otx_update.c	up_save	OTX_WriteAtomic	w.buf, w.len	1
+long	src/client/otx_update.c	up_start	long long	-	2
+long	src/client/otx_update.c	up_write	fwrite	data, 1, bytes	1
+long	src/client/otx_update.c	up_write_atomic	write	w->buf + written, w->len - written	1
+long	src/client/otx_update.c	up_write_current	fwrite	w.buf, 1, w.len	1
+long	src/client/parse.c	CL_ParseServerMessage	SZ_Write	msg_read.data + readcount, len	1
+long	src/client/perf_budget_hud.c	PBH_InfoCmd_f	unsigned long long	-	10
+long	src/client/ping_adaptation.c	CL_PingAdaptInfo_f	unsigned long long	-	7
+long	src/client/ping_adaptation_core.c	pa_cohort_reference	long long	sum	1
+long	src/client/ping_adaptation_core.c	pa_mean_int	long long	sum	1
+long	src/client/q2prox_legacy_migration.c	mig_io_write	FS_Write	data, len	1
+long	src/client/q2prox_modcfg.c	modcfg_io_write	FS_Write	data, len	1
+long	src/client/q2prox_modscan.c	modscan_cache_save	FS_Write	buf, len	1
+long	src/client/q2prox_modscan.c	modscan_read_entry	format	%ld	2
+long	src/client/q2servers_cache.c	Q2SC_Poll	long	status	1
+long	src/client/q2servers_cache.c	Q2SC_Start	long	seconds	1
+long	src/client/q2servers_cache.c	save_cache	FS_Write	text, len	1
+long	src/client/q2servers_cache.c	save_cache	long long	-	1
+long	src/client/reconnect_history.c	rh_persist_production_	FS_Write	document, length	1
+long	src/client/refresh.c	VID_GetFullscreen	format	%lu	4
+long	src/client/refresh.c	VID_GetFullscreen	strtoul	s + 1, 10	5
+long	src/client/refresh.c	VID_GetFullscreen	strtoul	s, 10	1
+long	src/client/refresh.c	VID_GetFullscreen	unsigned long	w	1
+long	src/client/refresh.c	VID_GetGeometry	format	%lu	2
+long	src/client/refresh.c	VID_GetGeometry	long	x	1
+long	src/client/refresh.c	VID_GetGeometry	strtol	s, 10	2
+long	src/client/refresh.c	VID_GetGeometry	strtoul	s, 10	2
+long	src/client/refresh.c	VID_GetGeometry	unsigned long	w	1
+long	src/client/screen.c	SCR_DrawShaderPrewarmProgress	long	-	2
+long	src/client/serverbrowser.c	SB_WatchFullRow	format	%ld	2
+long	src/client/serverbrowser.c	SB_WatchFullRow	long	current	1
+long	src/client/serverbrowser.c	sb_migrate_transaction_paths_	FS_Write	uni, ulen	1
+long	src/client/serverbrowser.c	sb_servers_lst_save_raw	FS_Write	buf, len	1
+long	src/client/serverbrowser.c	sbmfx_write_	FS_Write	buf, len	1
+long	src/client/sound/al.c	<file>	long	al_dev_last_status	1
+long	src/client/sound/al.c	AL_GetOSDefaultDeviceId	long	-	1
+long	src/client/sound/al.c	AL_SoundInfo	format	%lX	1
+long	src/client/sound/al.c	AL_SoundInfo	unsigned long	-	1
+long	src/client/sound/main.c	S_HF1LoadTick	long long	-	1
+long	src/client/sound/main.c	S_HF1SceneTick	long long	-	1
+long	src/client/sound/main.c	S_HF1StreamTick	long long	-	1
+long	src/client/sound/online_music_stream.c	oms_fixture_load	long	len	1
+long	src/client/sound/online_music_stream.c	oms_worker_func	long	connect_to	1
+long	src/client/sound/online_music_stream.c	oms_worker_func	long	low_speed_time	1
+long	src/client/sound/qal.c	qal_load	format	%lu	1
+long	src/client/sound/qal.c	qal_load	unsigned long	-	1
+long	src/client/sound/qal_bridge.c	QALB_PrintInfo	format	%lu	1
+long	src/client/sound/qal_bridge.c	QALB_PrintInfo	long long	-	24
+long	src/client/sound/qal_bridge.c	QALB_PrintInfo	unsigned long	-	1
+long	src/client/sound/qal_bridge.c	launch_helper	format	%lu	1
+long	src/client/sound/qal_bridge.c	launch_helper	unsigned long	-	1
+long	src/client/sound/qal_bridge.c	prepare_helper	unsigned long long	-	3
+long	src/client/sound/qal_bridge.c	supervisor	format	%lu	1
+long	src/client/sound/qal_bridge.c	supervisor	unsigned long	-	1
+long	src/client/translate.c	Q2PROX_Translate_Frame	format	%ld	1
+long	src/client/translate.c	Q2PROX_Translate_Frame	long	http_code	1
+long	src/client/translate.c	queue_pending_request	long	timeout_ms	1
+long	src/client/translate.c	queue_pending_request	long	verbose_on	1
+long	src/client/ui/menu_favorites.c	save	FS_Write	pins, size	1
+long	src/client/ui/menu_favorites.c	save	FS_Write	signature, sizeof(signature)	1
+long	src/client/ui/personal_menus.c	save_store	FS_Write	data, len	1
+long	src/client/ui/script.c	Localize_Apply	long	first	1
+long	src/client/ui/script.c	Localize_Apply	strtol	Cmd_Argv(2), 10	1
+long	src/client/ui/script.c	apply_show_if	long	v	1
+long	src/client/ui/script.c	apply_show_if	strtol	p, 10	1
+long	src/client/ui/servers.c	ParseMasterArgs	strtoul	s, 10	1
+long	src/client/visibility_preset.c	vp_rewrite_slot_name	FS_Write	p, n	1
+long	src/client/voicechat.c	vc_rx_fixture_f	unsigned long long	-	1
+long	src/client/voicechat.c	vc_rx_fixture_tick	unsigned long long	-	1
+long	src/client/wgl_hdr_transition.c	<file>	unsigned long	last_native_error	1
+long	src/client/wgl_hdr_transition.c	<file>	unsigned long	native_error	2
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_ApproveFirstPresent	unsigned long long	-	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_CaptureOutputBaseline	format	%ld	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_CaptureOutputBaseline	format	%lu	2
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_CaptureOutputBaseline	long	-	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_CaptureOutputBaseline	unsigned long	-	2
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_OnFirstPresent	format	%#lx	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_OnFirstPresent	unsigned long long	-	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_OnSentinelProof	unsigned long long	-	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_PrintInfo	format	%#lx	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_PrintInfo	format	%ld	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_PrintInfo	format	%lu	3
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_PrintInfo	long	-	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_PrintInfo	unsigned long	-	3
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_PrintInfo	unsigned long long	-	4
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_RendererRecreated	unsigned long long	-	5
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_Shutdown	format	%#lx	1
+long	src/client/wgl_hdr_transition.c	CL_WglHdrTransition_Shutdown	unsigned long	native_error	1
+long	src/client/wgl_hdr_transition.c	capture_request	format	%ld	1
+long	src/client/wgl_hdr_transition.c	capture_request	format	%lu	3
+long	src/client/wgl_hdr_transition.c	capture_request	long	-	1
+long	src/client/wgl_hdr_transition.c	capture_request	unsigned long	-	3
+long	src/client/wgl_hdr_transition.c	capture_request	unsigned long long	-	1
+long	src/client/wgl_hdr_transition.c	process_output_stage	format	%#lx	1
+long	src/client/wgl_hdr_transition.c	process_output_stage	unsigned long	native_error	1
+long	src/client/wgl_hdr_transition.c	process_output_stage	unsigned long long	-	2
+long	src/client/wgl_hdr_transition.c	trace_stage	unsigned long long	-	2
+long	src/common/cmd.c	expand_positional	strtoul	buf, 10	1
+long	src/common/cmd.c	expand_positional	strtoul	s + 1, 10	1
+long	src/common/cmd.c	unescape_string	strtoul	&src[1], 8	1
+long	src/common/common.c	logfile_write	FS_Write	buf, len	1
+long	src/common/cvar.c	parse_string_value	long	v	1
+long	src/common/cvar.c	parse_string_value	strtol	s, 16	1
+long	src/common/files.c	<file>	FS_EasyWriteFile	const void *data, size_t len	1
+long	src/common/files.c	<file>	FS_Write	const void *buf, size_t len	1
+long	src/common/files.c	<file>	FS_WriteFile	const void *data, size_t len	1
+long	src/common/files.c	<file>	unsigned long	Q2PROX_FS_LastReplaceError	1
+long	src/common/files.c	<file>	unsigned long	__stdcall	2
+long	src/common/files.c	<file>	unsigned long	dwCreationDisposition	1
+long	src/common/files.c	<file>	unsigned long	dwDesiredAccess	1
+long	src/common/files.c	<file>	unsigned long	dwFileAttributes	1
+long	src/common/files.c	<file>	unsigned long	dwFlags	2
+long	src/common/files.c	<file>	unsigned long	dwFlagsAndAttributes	1
+long	src/common/files.c	<file>	unsigned long	dwMilliseconds	1
+long	src/common/files.c	<file>	unsigned long	dwShareMode	1
+long	src/common/files.c	<file>	unsigned long	e	2
+long	src/common/files.c	<file>	unsigned long	q2px_fs_last_replace_error	1
+long	src/common/files.c	FS_FPrintf	FS_Write	string, len	1
+long	src/common/files.c	FS_Write	fwrite	buf, 1, len	1
+long	src/common/files.c	FS_Write	gzwrite	buf, len	1
+long	src/common/files.c	pakcmp	strtoul	s1 + 3, 10	1
+long	src/common/files.c	pakcmp	strtoul	s2 + 3, 10	1
+long	src/common/files.c	pakcmp	unsigned long	n1	1
+long	src/common/files.c	pakcmp	unsigned long	n2	1
+long	src/common/files.c	q2px_replace_win32_	format	%lu	1
+long	src/common/files.c	q2px_replace_win32_	unsigned long	e	1
+long	src/common/files.c	q2px_replace_win32_	unsigned long	old_attributes	1
+long	src/common/files.c	write_and_close	FS_Write	data, len	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Default	MSG_WriteData	to->blend, sizeof(to->blend)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Default	MSG_WriteData	to->gunangles, sizeof(to->gunangles)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Default	MSG_WriteData	to->gunoffset, sizeof(to->gunoffset)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Default	MSG_WriteData	to->kick_angles, sizeof(to->kick_angles)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Default	MSG_WriteData	to->viewoffset, sizeof(to->viewoffset)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Enhanced	MSG_WriteData	to->blend, sizeof(to->blend)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Enhanced	MSG_WriteData	to->gunangles, sizeof(to->gunangles)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Enhanced	MSG_WriteData	to->gunoffset, sizeof(to->gunoffset)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Enhanced	MSG_WriteData	to->kick_angles, sizeof(to->kick_angles)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Enhanced	MSG_WriteData	to->viewoffset, sizeof(to->viewoffset)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Packet	MSG_WriteData	to->blend, sizeof(to->blend)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Packet	MSG_WriteData	to->gunangles, sizeof(to->gunangles)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Packet	MSG_WriteData	to->gunoffset, sizeof(to->gunoffset)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Packet	MSG_WriteData	to->kick_angles, sizeof(to->kick_angles)	1
+long	src/common/msg.c	MSG_WriteDeltaPlayerstate_Packet	MSG_WriteData	to->viewoffset, sizeof(to->viewoffset)	1
+long	src/common/msg.c	MSG_WriteFog	MSG_WriteData	to->color[0], sizeof(to->color[0])	1
+long	src/common/msg.c	MSG_WriteFog	MSG_WriteData	to->color[1], sizeof(to->color[1])	1
+long	src/common/msg.c	MSG_WriteFog	MSG_WriteData	to->color[2], sizeof(to->color[2])	1
+long	src/common/net/chan.c	NetchanNew_Process	SZ_Write	msg_read.data + msg_read.readcount, length	1
+long	src/common/net/chan.c	NetchanNew_Transmit	SZ_Write	chan->reliable_buf, chan->reliable_length	2
+long	src/common/net/chan.c	NetchanNew_Transmit	SZ_Write	data, length	2
+long	src/common/net/chan.c	NetchanOld_Transmit	SZ_Write	chan->reliable_buf, chan->reliable_length	1
+long	src/common/net/chan.c	NetchanOld_Transmit	SZ_Write	data, length	1
+long	src/common/net/chan.c	Netchan_TransmitNextFragment	SZ_Write	chan->fragment_out.data + chan->fragment_out.readcount, fragment_length	1
+long	src/common/q2prox_cpu_topology.c	cpu_number	long	number	1
+long	src/common/q2prox_cpu_topology.c	cpu_number	strtol	text, 10	1
+long	src/common/q2prox_mod_ui.c	number	long	v	1
+long	src/common/q2prox_mod_ui.c	number	strtol	t, 10	1
+long	src/common/q2prox_surface_topology.c	topo_grid_ensure_	long	-	1
+long	src/common/q2prox_surface_topology.c	topo_grid_ensure_	long	cap	1
+long	src/common/q2prox_surface_topology.c	topo_grid_ensure_	long	total	1
+long	src/common/sizebuf.c	SZ_WriteString	SZ_Write	s, len + 1	1
+long	src/common/tests.c	Com_Extract_f	FS_WriteFile	data, len	1
+long	src/common/utils.c	Com_ParseTimespec	strtoul	p + 1, 10	3
+long	src/common/utils.c	Com_ParseTimespec	strtoul	s, 10	1
+long	src/common/utils.c	Com_ParseTimespec	unsigned long	c1	1
+long	src/game/g_save.c	<file>	fwrite	buf, 1, len	1
+long	src/game/g_save.c	<file>	gzwrite	buf, len	1
+long	src/game/g_save.c	<file>	write_data	void *buf, size_t len	1
+long	src/game/g_save.c	WriteLevel	write_data	blob, n	1
+long	src/game/g_save.c	write_data	gzwrite	buf, len	1
+long	src/game/g_save.c	write_field	write_data	p, field->size	1
+long	src/game/g_save.c	write_float	write_data	&v, sizeof(v)	1
+long	src/game/g_save.c	write_int	write_data	&v, sizeof(v)	1
+long	src/game/g_save.c	write_short	write_data	&v, sizeof(v)	1
+long	src/game/g_save.c	write_string	write_data	s, len	1
+long	src/game/g_svcmds.c	SVCmd_WriteIP_f	->WriteFile	line, len	1
+long	src/game/g_svcmds.c	SVCmd_WriteIP_f	fwrite	line, 1, len	1
+long	src/game/g_svcmds.c	ServerCommand	strtoul	gi.argv(3), 10	3
+long	src/game/g_svcmds.c	ServerCommand	strtoul	gi.argv(4), 10	3
+long	src/game/g_svcmds.c	ServerCommand	strtoul	gi.argv(5), 10	1
+long	src/game/g_svcmds.c	ServerCommand	strtoul	gi.argv(6), 10	1
+long	src/game/q2prox_sp_mutator.c	diag_log_write	->WriteFile	line, len	1
+long	src/refresh/avfx_contact.c	R_AvfxContact_Info	unsigned long long	-	3
+long	src/refresh/avfx_liquid_planar.c	R_AvfxLiquidPlanar_Capture	unsigned long long	-	1
+long	src/refresh/avfx_liquid_planar.c	R_AvfxLiquidPlanar_CostMark	unsigned long long	-	1
+long	src/refresh/avfx_liquid_planar.c	R_AvfxLiquidPlanar_RainEndOverlays	unsigned long long	-	1
+long	src/refresh/avfx_surface_materials.c	R_AvfxSurfaceMaterials_EndProgramWarmDraw	unsigned long long	-	1
+long	src/refresh/avfx_surface_materials.c	surfmat_build_meta_	long long	-	3
+long	src/refresh/avfx_surface_materials.c	surfmat_build_meta_	long long	r	1
+long	src/refresh/avfx_surface_materials.c	surfmat_build_meta_	long long	rec	1
+long	src/refresh/avfx_surface_materials.c	surfmat_build_meta_	long long	records	1
+long	src/refresh/avfx_surface_materials.c	surfmat_build_meta_	long long	texels	1
+long	src/refresh/avfx_surface_materials.c	surfmat_build_sidecar_	long long	-	1
+long	src/refresh/gl.h	<file>	unsigned long long	r_tess_diag_flush3d_shader_state_last	1
+long	src/refresh/gl.h	<file>	unsigned long long	r_tess_diag_flush3d_state_last	1
+long	src/refresh/images.c	IMG_SaveTGA	fwrite	&header, sizeof(header), 1	1
+long	src/refresh/images.c	IMG_SaveTGA	fwrite	row, s->width * 3, 1	1
+long	src/refresh/images.c	hdr_write_bytes	fwrite	data, 1, size	1
+long	src/refresh/main.c	<file>	unsigned long long	flush3d_state	1
+long	src/refresh/main.c	<file>	unsigned long long	s_pw_real_sky_shader_state_last	1
+long	src/refresh/main.c	<file>	unsigned long long	s_pw_real_sky_state_last	1
+long	src/refresh/main.c	<file>	unsigned long long	s_pw_real_water_shader_state_last	1
+long	src/refresh/main.c	<file>	unsigned long long	s_pw_real_water_state_last	1
+long	src/refresh/main.c	GL_AvfxPuddleConformInfo_f	unsigned long long	-	16
+long	src/refresh/main.c	GL_DrawSceneContent	unsigned long long	-	1
+long	src/refresh/main.c	R_DumpAvfxRendererState	unsigned long long	-	1
+long	src/refresh/main.c	R_EndFrame	format	%#lX	1
+long	src/refresh/main.c	R_EndFrame	unsigned long	last_present_error	1
+long	src/refresh/main.c	R_EndFrame	unsigned long long	-	2
+long	src/refresh/main.c	R_EndFrame	unsigned long long	gap_avg	1
+long	src/refresh/main.c	R_EndFrame	unsigned long long	gap_max	1
+long	src/refresh/main.c	R_ShaderPrewarmBegin	unsigned long long	-	2
+long	src/refresh/main.c	R_ShaderPrewarmEnd	unsigned long long	-	1
+long	src/refresh/main.c	avfx_cn_save_cache_	FS_WriteFile	filebuf, total	1
+long	src/refresh/main.c	frame_spike_info_f	unsigned long long	-	1
+long	src/refresh/main.c	shader_prewarm_format_key_label_	unsigned long long	-	2
+long	src/refresh/main.c	shader_prewarm_info_f	unsigned long long	-	3
+long	src/refresh/main.c	shader_prewarm_longest_info_f	unsigned long long	-	3
+long	src/refresh/models.c	MD5_ParseInt	format	%ld	1
+long	src/refresh/models.c	MD5_ParseInt	long	v	1
+long	src/refresh/models.c	MD5_ParseInt	strtol	token, 10	1
+long	src/refresh/models.c	MD5_ParseUint	format	%lu	1
+long	src/refresh/models.c	MD5_ParseUint	strtoul	token, 10	1
+long	src/refresh/models.c	MD5_ParseUint	unsigned long	v	1
+long	src/refresh/q2prox_bsp_tess.c	Q2PX_BspTess_PrintInfo	unsigned long long	-	7
+long	src/refresh/shader.c	GL_DumpWorldStylePair	FS_WriteFile	sb.data, sb.cursize	2
+long	src/refresh/shader.c	GL_DumpWorldStylePair	unsigned long long	-	3
+long	src/refresh/shader.c	GL_PrewarmAsyncSubmit	unsigned long long	-	2
+long	src/refresh/shader.c	GL_PrewarmDumpLongest	FS_WriteFile	meta, mn	1
+long	src/refresh/shader.c	GL_PrewarmDumpLongest	FS_WriteFile	sb.data, sb.cursize	2
+long	src/refresh/shader.c	GL_PrewarmDumpLongest	unsigned long long	-	7
+long	src/refresh/shader.c	GL_ShaderBinarySaveCurrentStateBitsPostDraw	unsigned long long	-	4
+long	src/refresh/shader.c	GL_TessProbeBegin	unsigned long long	-	3
+long	src/refresh/shader.c	GL_TessProbePoll	FS_WriteFile	result>0 ? pass : fail, sizeof(pass)	1
+long	src/refresh/shader.c	build_avfx_tess_program_	unsigned long long	-	2
+long	src/refresh/shader.c	create_and_use_program	unsigned long long	-	2
+long	src/refresh/shader.c	shader_use_program	unsigned long long	-	2
+long	src/refresh/shader.c	shbin_named_key	unsigned long long	-	2
+long	src/refresh/shader.c	shbin_save	FS_WriteFile	filebuf, total	1
+long	src/refresh/tess.c	<file>	unsigned long long	r_tess_diag_flush3d_shader_state_last	1
+long	src/refresh/tess.c	<file>	unsigned long long	r_tess_diag_flush3d_state_last	1
+long	src/refresh/tess.c	GL_FlushBspBatch	unsigned long long	-	2
+long	src/refresh/world_style.c	<file>	unsigned long long	indices	1
+long	src/refresh/world_style.c	ws_dump_glsl_f	unsigned long long	-	1
+long	src/server/ac.c	AC_Announce	MSG_WriteData	AC_MESSAGE, sizeof(AC_MESSAGE) - 1	1
+long	src/server/ac.c	AC_Announce	MSG_WriteData	string, len + 1	1
+long	src/server/ac.c	AC_ClientConnect	MSG_WriteData	&net_from.port, 2	1
+long	src/server/ac.c	AC_ClientConnect	MSG_WriteData	net_from.ip.u8, 4	1
+long	src/server/ac.c	AC_SendChecks	MSG_WriteData	f->hash, sizeof(f->hash)	1
+long	src/server/ac.c	AC_SendHello	MSG_WriteData	com_version->string, verlen	1
+long	src/server/ac.c	AC_SendHello	MSG_WriteData	sv_hostname->string, hostlen	1
+long	src/server/ac.c	AC_WriteString	MSG_WriteData	s, len	1
+long	src/server/commands.c	SV_DumpEnts_f	FS_EasyWriteFile	c->entitystring, c->numentitychars	1
+long	src/server/entities.c	SV_WriteFrameToClient_Default	MSG_WriteData	frame->areabits, frame->areabytes	1
+long	src/server/entities.c	SV_WriteFrameToClient_Enhanced	MSG_WriteData	frame->areabits, frame->areabytes	1
+long	src/server/game.c	PF_bprintf	MSG_WriteData	string, len + 1	1
+long	src/server/game.c	PF_centerprintf	MSG_WriteData	msg, len + 1	1
+long	src/server/game.c	PF_configstring	MSG_WriteData	val, len	1
+long	src/server/game.c	PF_cprintf	MSG_WriteData	msg, len + 1	1
+long	src/server/game32_host.c	main	format	%lu	1
+long	src/server/game32_host.c	main	unsigned long	-	1
+long	src/server/main.c	SV_RateInit	strtoul	p + 1, 10	2
+long	src/server/main.c	SV_RateInit	strtoul	s, 10	1
+long	src/server/mvd.c	SV_MvdConfigstring	SZ_Write	string, len	1
+long	src/server/mvd.c	SV_MvdMulticast	SZ_Write	msg_write.data, msg_write.cursize	1
+long	src/server/mvd.c	SV_MvdUnicast	SZ_Write	msg_write.data, msg_write.cursize	1
+long	src/server/mvd.c	emit_frame	MSG_WriteData	portalbits, portalbytes	1
+long	src/server/mvd.c	emit_gamestate	MSG_WriteData	portalbits, portalbytes	1
+long	src/server/mvd.c	emit_gamestate	MSG_WriteData	string, length	1
+long	src/server/mvd.c	rec_frame	FS_Write	&msglen, 2	1
+long	src/server/mvd.c	rec_frame	FS_Write	msg_write.data, msg_write.cursize	1
+long	src/server/mvd.c	rec_frame	FS_Write	mvd.datagram.data, mvd.datagram.cursize	1
+long	src/server/mvd.c	rec_frame	FS_Write	mvd.message.data, mvd.message.cursize	1
+long	src/server/mvd.c	rec_start	FS_Write	&magic, 4	1
+long	src/server/mvd.c	rec_stop	FS_Write	&msglen, 2	1
+long	src/server/mvd.c	rec_write	FS_Write	&msglen, 2	1
+long	src/server/mvd.c	rec_write	FS_Write	msg_write.data, msg_write.cursize	1
+long	src/server/mvd/client.c	MVD_StopRecord	FS_Write	&msglen, 2	1
+long	src/server/mvd/client.c	MVD_StreamedRecord_f	FS_Write	&magic, 4	1
+long	src/server/mvd/client.c	MVD_StreamedRecord_f	FS_Write	&msglen, 2	1
+long	src/server/mvd/client.c	MVD_StreamedRecord_f	FS_Write	msg_write.data, msg_write.cursize	1
+long	src/server/mvd/client.c	demo_emit_snapshot	MSG_WriteData	to, len	1
+long	src/server/mvd/client.c	emit_base_frame	MSG_WriteData	portalbits, portalbytes	1
+long	src/server/mvd/client.c	emit_gamestate	MSG_WriteData	s, len	1
+long	src/server/mvd/client.c	gtv_forward_cmd	MSG_WriteData	text, len	1
+long	src/server/mvd/game.c	MVD_BroadcastPrintf	MSG_WriteData	text, len + 1	1
+long	src/server/mvd/game.c	MVD_LayoutChannels	MSG_WriteData	layout, total + 1	1
+long	src/server/mvd/game.c	MVD_LayoutClients	MSG_WriteData	layout, total + 1	1
+long	src/server/mvd/game.c	MVD_LayoutFollow	MSG_WriteData	layout, total + 1	1
+long	src/server/mvd/game.c	MVD_LayoutMenu	MSG_WriteData	layout, total + 1	1
+long	src/server/mvd/game.c	MVD_WriteDemoMessage	FS_Write	&msglen, 2	1
+long	src/server/mvd/game.c	MVD_WriteDemoMessage	FS_Write	msg_read.data, msg_read.cursize	1
+long	src/server/opentdm_x.c	save_config	FS_Write	bytes, sizeof(bytes)	1
+long	src/server/save.c	copy_file	fwrite	buf, 1, len	1
+long	src/server/save.c	write_level_file	FS_Write	msg_write.data, msg_write.cursize	2
+long	src/server/save.c	write_level_file	MSG_WriteData	portalbits, len	1
+long	src/server/save.c	write_level_file	MSG_WriteData	s, len	1
+long	src/server/save.c	write_server_file	FS_WriteFile	msg_write.data, msg_write.cursize	1
+long	src/server/send.c	SV_BroadcastCommand	MSG_WriteData	string, len + 1	1
+long	src/server/send.c	SV_BroadcastPrintf	MSG_WriteData	string, len + 1	1
+long	src/server/send.c	SV_ClientCommand	MSG_WriteData	string, len + 1	1
+long	src/server/send.c	SV_ClientPrintf	MSG_WriteData	string, len + 1	1
+long	src/server/send.c	SV_FlushRedirect	MSG_WriteData	outputbuf, len	1
+long	src/server/send.c	add_message_new	SZ_Write	data, len	1
+long	src/server/send.c	write_msg	MSG_WriteData	msg->data, msg->cursize	1
+long	src/server/send.c	write_pending_download	SZ_Write	client->download + client->downloadcount - chunk, chunk	1
+long	src/server/send.c	write_reliables_old	SZ_Write	msg->data, msg->cursize	1
+long	src/server/user.c	handle_cvar_ban	MSG_WriteData	ban->comment, strlen(ban->comment)	1
+long	src/server/user.c	handle_filtercmd	MSG_WriteData	filter->comment, strlen(filter->comment)	1
+long	src/server/user.c	stuff_cmds	MSG_WriteData	stuff->string, strlen(stuff->string)	1
+long	src/server/user.c	write_configstring_stream	MSG_WriteData	string, length	1
+long	src/server/user.c	write_configstrings	MSG_WriteData	string, length	1
+long	src/server/user.c	write_gamestate	MSG_WriteData	string, length	1
+long	src/shared/shared.c	Q_atoi	strtol	s, 10	1
+long	src/unix/crash.c	crash_handler	write	line, out - line	1
+long	src/unix/hunk.c	<file>	long	pagesize	1
+long	src/unix/network_god_linux.c	ng_read_link_sysfs	format	%ld	1
+long	src/unix/network_god_linux.c	ng_read_link_sysfs	long	mbps	1
+long	src/unix/system.c	Sys_GetLogicalProcessorCount	long	n	1
+long	src/unix/tty.c	tty_parse_input	strtoul	s + 1, 10	1
+long	src/unix/tty.c	tty_parse_input	strtoul	text - 1, 10	1
+long	src/unix/tty.c	tty_write	write	buf, len	2
+long	src/unix/video/wayland.c	handle_data_source_send	write	wl.clipboard_data, strlen(wl.clipboard_data)	1
+long	src/unix/video/wayland.c	reload_cursor	long	s	1
+long	src/unix/video/wayland.c	reload_cursor	strtol	size_str, 10	1
+long	src/unix/video/wayland.c	swap_buffers	unsigned long	-	1
+long	src/unix/video/x11.c	get_dpi_scale_xft	strtoul	value.addr, 10	1
+long	src/unix/video/x11.c	get_dpi_scale_xft	unsigned long	dpi	1
+long	src/unix/video/x11.c	get_prop_list	unsigned long	bytes_left	1
+long	src/unix/video/x11.c	get_prop_list	unsigned long	nitems	1
+long	src/unix/video/x11.c	get_selection	unsigned long	bytes_left	1
+long	src/unix/video/x11.c	get_selection	unsigned long	nitems	1
+long	src/unix/video/x11.c	init	format	%#lx	1
+long	src/unix/video/x11.c	init	unsigned long	mask	1
+long	src/unix/video/x11.c	selection_request	format	%#lx	1
+write	inc/common/files.h	<file>	Q_fopen	const char *path, const char *mode	1
+write	src/client/avfx_surface_drawing.c	drawing_copy_file_	fopen	from_os, "rb"	1
+write	src/client/avfx_surface_drawing.c	drawing_copy_file_	fopen	to_os, "wb"	1
+write	src/client/avfx_surface_drawing.c	drawing_save_work_cb_	fopen	job->backup_os[n - 1], "rb"	1
+write	src/client/avfx_surface_drawing.c	drawing_save_work_cb_	fopen	job->tmp_os, "rb"	1
+write	src/client/avfx_surface_drawing.c	drawing_save_work_cb_	fopen	job->tmp_os, "wb"	1
+write	src/client/avfx_surface_drawing.c	drds_clear_all_maps_	fopen	src, "rb"	1
+write	src/client/avfx_surface_volumes.c	fx_transaction_	fopen	os, "rb"	1
+write	src/client/avfx_surface_volumes.c	fx_transaction_	fopen	rel_os, "rb"	1
+write	src/client/avfx_surface_volumes.c	sv_clear_all_maps_	fopen	src, "rb"	1
+write	src/client/demo_library.c	dli_parse_file	fopen	f->os_path, "rb"	1
+write	src/client/http.c	start_download	fopen	dl->path, "wb"	1
+write	src/client/mapgen_client.c	lay_out_donor	fopen	target, "wb"	1
+write	src/client/mapgen_client.c	mapgen_again_f	fopen	path, "rb"	1
+write	src/client/mapgen_client.c	mapgen_choose	fopen	path, "rb"	1
+write	src/client/mapgen_client.c	mapgen_has_certificates	fopen	path, "rb"	1
+write	src/client/otx_archive.c	<file>	_open	(p), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY	1
+write	src/client/otx_archive.c	<file>	otx_open_excl_	p	1
+write	src/client/otx_archive.c	OTX_OpenDir	openat	parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_archive.c	OTX_Sha256FileCancel	fopen	path, "rb"	1
+write	src/client/otx_archive.c	OTX_ZipExtract	fopen	zip_path, "rb"	1
+write	src/client/otx_archive.c	otx_zip_extract_all_	open	path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_archive.c	otx_zip_extract_all_	openat	parent, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_archive.c	otx_zip_extract_all_	otx_open_excl_	path	1
+write	src/client/otx_host.c	OTX_ReloadUserPresets	open	dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_host.c	OTX_TryLock	CreateFileA	path, GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL	1
+write	src/client/otx_host.c	OTX_WriteAtomic	fdopen	fd, "wb"	1
+write	src/client/otx_host.c	OTX_WriteAtomic	fopen	tmp, "wb"	1
+write	src/client/otx_host.c	OTX_WriteAtomic	mkostemp	tmp, O_CLOEXEC	1
+write	src/client/otx_host.c	otx_copy_map	fdopen	fd, "wb"	1
+write	src/client/otx_host.c	otx_copy_map	fdopen	source, "rb"	1
+write	src/client/otx_host.c	otx_copy_map	open	tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL	1
+write	src/client/otx_host.c	otx_install_map	open	dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC	2
+write	src/client/otx_host.c	otx_lease_set	CreateFileA	va("%s/manifest.json", otx.dir), GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL	1
+write	src/client/otx_host.c	otx_open_regular	open	path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
+write	src/client/otx_json.c	OJ_LoadFile	fdopen	fd, "rb"	1
+write	src/client/otx_json.c	OJ_LoadFile	fopen	ospath, "rb"	1
+write	src/client/otx_json.c	OJ_LoadFile	open	ospath, O_RDONLY | O_NONBLOCK | O_CLOEXEC	1
+write	src/client/otx_session.c	session_launch	CreateFileA	log, GENERIC_WRITE, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL	1
+write	src/client/otx_session.c	session_launch	fopen	rec, "wb"	1
+write	src/client/otx_session.c	session_open_log	openat	session, "console.txt", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_session.c	session_read_exit_log	fopen	log, "r"	1
+write	src/client/otx_session.c	session_spawn	posix_spawn_file_actions_addopen	"/dev/null", O_RDONLY	1
+write	src/client/otx_session.c	session_trim_old	CreateFileA	log, DELETE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL	1
+write	src/client/otx_session.c	session_trim_old	openat	dir, "console.txt", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
+write	src/client/otx_session.c	session_worker	CreateFileW	wname, GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, 0	1
+write	src/client/otx_update.c	OTX_LockRoot	open	path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_update.c	OTX_OpenRootDir	open	otx.root, O_RDONLY | O_DIRECTORY | O_CLOEXEC	1
+write	src/client/otx_update.c	up_finish	fopen	path, "wb"	1
+write	src/client/otx_update.c	up_hold_tree	CreateFileA	child, access, OPEN_EXISTING, flags	2
+write	src/client/otx_update.c	up_job_download	fdopen	fd, "wb"	1
+write	src/client/otx_update.c	up_job_download	fopen	part, "wb"	1
+write	src/client/otx_update.c	up_job_download	openat	up.stage_fd, "archive.zip.part", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW	1
+write	src/client/otx_update.c	up_load_activation_manifest	fdopen	fd, "rb"	1
+write	src/client/otx_update.c	up_load_activation_manifest	openat	package, "manifest.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC	1
+write	src/client/otx_update.c	up_retire_generation_at	openat	dir, "manifest.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
+write	src/client/otx_update.c	up_sweep_cleanup	openat	fd, "manifest.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
+write	src/client/otx_update.c	up_verify_activation	openat	parent, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
+write	src/client/otx_update.c	up_write_atomic	open	tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC	1
+write	src/client/otx_update.c	up_write_current	fopen	tmp, "wb"	1
+write	src/client/q2prox_modcfg.c	modcfg_activate	fopen	os_path, "rb"	1
+write	src/client/q2prox_modscan.c	modscan_probe_path	fdopen	fd, "rb"	1
+write	src/client/q2prox_modscan.c	modscan_probe_path	open	abs, O_RDONLY | O_NONBLOCK | O_CLOEXEC	1
+write	src/client/q2prox_modscan.c	modscan_read_entry	fopen	abs, "rb"	1
+write	src/client/sound/al.c	AL_WriteBinauralConfig	fopen	path, "w"	1
+write	src/client/sound/online_music_stream.c	oms_fixture_load	fopen	path, "rb"	1
+write	src/client/sound/qal.c	qal_config_file_info	CreateFileA	path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL	1
+write	src/client/sound/qal_bridge.c	S_SoundReport_f	_fdopen	fd, "w"	1
+write	src/client/sound/qal_bridge.c	S_SoundReport_f	_open	path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT	1
+write	src/client/sound/qal_bridge.c	pe_machine_w	CreateFileW	path, GENERIC_READ, OPEN_EXISTING, 0	1
+write	src/client/ui/menu_search.c	Search_Open	open	where, name	1
+write	src/common/files.c	<file>	CreateFileW	const unsigned short *lpFileName, unsigned long dwDesiredAccess, unsigned long dwCreationDisposition, unsigned long dwFlagsAndAttributes	1
+write	src/common/files.c	<file>	Q_fopen	const char *path, const char *mode	1
+write	src/common/files.c	FS_OpenWorkerRead	_fdopen	fd, "rb"	1
+write	src/common/files.c	FS_OpenWorkerRead	fdopen	fd, "rb"	1
+write	src/common/files.c	FS_VisitDemoArchive	fopen	path, "rb"	1
+write	src/common/files.c	Q_fopen	_fdopen	fd, (flags & _O_BINARY) ? "wb" : "w"	1
+write	src/common/files.c	Q_fopen	_open	path, flags	1
+write	src/common/files.c	Q_fopen	fopen	path, mode	1
+write	src/common/files.c	check_for_gzip	gzopen	fullpath, "rb"	1
+write	src/common/files.c	fs_modfile_check_content_	fopen	os_path, "rb"	1
+write	src/common/files.c	load_pak_file	fopen	packfile, "rb"	1
+write	src/common/files.c	load_zip_file_ex	fopen	packfile, "rb"	1
+write	src/common/files.c	open_file_write_gzip	gzopen	fullpath, mode_str	1
+write	src/common/files.c	open_file_write_real	Q_fopen	fullpath, mode_str	1
+write	src/common/files.c	open_from_disk	fopen	fullpath, "rb"	1
+write	src/common/files.c	open_from_pack	fopen	pack->filename, "rb"	1
+write	src/common/files.c	q2px_replace_win32_	CreateFileW	wfrom, GENERIC_READ_, OPEN_EXISTING_, FILE_ATTRIBUTE_NORMAL_	1
+write	src/common/q2prox_cpu_topology.c	read_sysfs_line	fopen	path, "r"	1
+write	src/game/g_save.c	<file>	fopen	name, mode	1
+write	src/game/g_save.c	<file>	gzopen	name, mode	1
+write	src/game/g_save.c	ReadGame	gzopen	filename, "rb"	1
+write	src/game/g_save.c	ReadLevel	gzopen	filename, "rb"	1
+write	src/game/g_save.c	WriteGame	gzopen	filename, "wb"	1
+write	src/game/g_save.c	WriteLevel	gzopen	filename, "wb"	1
+write	src/game/g_svcmds.c	<file>	OpenExclusiveIPList	const char *path	1
+write	src/game/g_svcmds.c	OpenExclusiveIPList	_fdopen	fd, "wb"	1
+write	src/game/g_svcmds.c	OpenExclusiveIPList	_open	path, _O_BINARY | _O_WRONLY | _O_CREAT | _O_EXCL	1
+write	src/game/g_svcmds.c	OpenExclusiveIPList	fopen	path, "wbx"	1
+write	src/game/g_svcmds.c	SVCmd_WriteIP_f	OpenExclusiveIPList	temp	1
+write	src/game/q2prox_sp_mutator.c	diag_log_open	fopen	path, "w"	1
+write	src/refresh/images.c	create_screenshot_ex	Q_fopen	buffer, "wxb"	2
+write	src/refresh/images.c	create_screenshot_ex	fopen	buffer, "wb"	1
+write	src/server/save.c	copy_file	fopen	path, "rb"	1
+write	src/server/save.c	copy_file	fopen	path, "wb"	1
+write	src/unix/network_god_linux.c	ng_read_link_sysfs	fopen	path, "re"	1
+write	src/unix/system.c	Sys_AddDefaultConfig	fopen	SYS_SITE_CFG, "r"	1

@@ -377,6 +377,12 @@
    "purpose": "maintained check (passes from this repository)"
   },
   {
+   "script": "check_portable_resource_paths.py",
+   "args": [],
+   "needs_build": false,
+   "purpose": "проверка путей к ресурсам Linux-выпуска"
+  },
+  {
    "script": "check_postprocess_scene_allocation.py",
    "args": [
     "--out",
@@ -565,6 +571,30 @@
    ],
    "needs_build": false,
    "purpose": "Remote interpolation gap regression"
+  },
+  {
+   "script": "check_portable_data_formats.py",
+   "platform": "linux",
+   "args": [
+    "--build",
+    "{build}",
+    "--out",
+    "{out}"
+   ],
+   "needs_build": true,
+   "purpose": "HF8 format boundaries and long widths (Debian 12)"
+  },
+  {
+   "script": "check_portable_game_writes.py",
+   "platform": "linux",
+   "args": [
+    "--build",
+    "{build}",
+    "--out",
+    "{out}"
+   ],
+   "needs_build": true,
+   "purpose": "Filesystem import, profile write roots and OpenAL reload (Debian 12)"
   }
  ]
 }

@@ -50,7 +50,13 @@ def main():
         return
     build = (ROOT / a.build) if not Path(a.build).is_absolute() else Path(a.build)
     selected = [c for c in CHECKS if not a.names or c['script'] in a.names]
-    skipped = [c['script'] for c in selected if c.get('needs_build') and not (build / 'build.ninja').exists()]
+    skipped = {}
+    for check in selected:
+        platform = check.get('platform')
+        if platform and platform != sys.platform:
+            skipped[check['script']] = f'platform {platform} required'
+        elif check.get('needs_build') and not (build / 'build.ninja').exists():
+            skipped[check['script']] = f'needs the build directory {build}'
     selected = [c for c in selected if c['script'] not in skipped]
     failed = []
     with cf.ThreadPoolExecutor(a.jobs) as ex:
@@ -58,8 +64,8 @@ def main():
             print(f"{'PASS' if code == 0 else 'FAIL'} {script} ({secs:.1f}s)", flush=True)
             if code != 0:
                 failed.append((script, log))
-    for script in skipped:
-        print(f'SKIP {script} (needs the build directory {build})')
+    for script, reason in skipped.items():
+        print(f'SKIP {script} ({reason})')
     print(f'{len(selected) - len(failed)} passed, {len(failed)} failed, {len(skipped)} skipped')
     for script, log in failed:
         print(f'  log: {log}')

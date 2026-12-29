@@ -105,10 +105,15 @@ bool GSL_Parse(const char *text, gsl_state_t *st)
         }
 
         if (tok[0] == 'g' && tok[1] == ':') {
+            const char *mask_text = tok + 2;
+            while (Q_isspace(*mask_text))
+                mask_text++;
+            if (*mask_text == '-')
+                return false;
             char *end;
-            unsigned long parsed = strtoul(tok + 2, &end, 10);
+            unsigned long parsed = strtoul(mask_text, &end, 10);
             const unsigned allowed = (1u << DLI_MODE_COUNT) - 1u;
-            if (end == tok + 2 || *end || parsed > allowed)
+            if (end == mask_text || *end || parsed > allowed)
                 return false;
             unsigned mask = (unsigned)parsed;
             for (int m = 0; m < DLI_MODE_COUNT; m++)
@@ -146,7 +151,7 @@ bool GSL_Parse(const char *text, gsl_state_t *st)
 
         tmp.detail_open[tab] = open != 0;
         tmp.detail_frac[tab] = (float)frac;
-        tmp.sort_col[tab] = (int)sort_col;
+        tmp.sort_col[tab] = sort_col >= -1 && sort_col < GSL_MAX_COLS ? (int)sort_col : -1;
         tmp.sort_desc[tab] = sort_desc != 0;
         tmp.num_col[tab] = 0;
 

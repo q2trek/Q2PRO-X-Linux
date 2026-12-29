@@ -3176,6 +3176,33 @@ static void gsf_case_layout(void)
     gsf_check(!back.sort_desc[1], "and the same sort direction");
     gsf_check(!back.collapsed[DLI_MODE_DUEL], "and the same open sections");
 
+    gsf_check(!GSL_Parse("1 g:-4294967295", &back), "a negative tab mask is refused");
+    const unsigned masks[] = { 0, 1, (1u << DLI_MODE_COUNT) - 1 };
+    for (size_t i = 0; i < q_countof(masks); i++) {
+        Q_snprintf(text, sizeof(text), "1 g:%u", masks[i]);
+        gsf_check(GSL_Parse(text, &st), "a supported tab mask parses");
+        GSL_Serialize(&st, text, sizeof(text));
+        gsf_check(GSL_Parse(text, &back), "a supported tab mask round trips");
+        for (int bit = 0; bit < DLI_MODE_COUNT; bit++)
+            gsf_check(back.collapsed[bit] == !!(masks[i] & (1u << bit)),
+                      "the serialized mask keeps each tab state");
+    }
+
+    static const struct { int64_t column; int expected; } sort_cases[] = {
+        { -1, -1 }, { 0, 0 }, { GSL_MAX_COLS - 1, GSL_MAX_COLS - 1 },
+        { GSL_MAX_COLS, -1 }, { INT64_C(4294967296), -1 },
+    };
+    for (size_t i = 0; i < q_countof(sort_cases); i++) {
+        Q_snprintf(text, sizeof(text), "1 t:1:1:0.500:%" PRId64 ":1", sort_cases[i].column);
+        gsf_check(GSL_Parse(text, &st), "a layout with a numeric sort column parses");
+        gsf_check_int(st.sort_col[1], sort_cases[i].expected, "sort column is checked before narrowing");
+        gsf_check(st.detail_open[1] && st.sort_desc[1] && st.detail_frac[1] == 0.5f,
+                  "the other tab settings survive");
+        GSL_Serialize(&st, text, sizeof(text));
+        gsf_check(GSL_Parse(text, &back), "the normalized sort column round trips");
+        gsf_check_int(back.sort_col[1], sort_cases[i].expected, "it keeps the normalized order");
+    }
+
     /* Anything that does not parse falls back to defaults IN FULL.  A
      * half-applied layout is how a corrupt string becomes an unusable
      * overlay. */

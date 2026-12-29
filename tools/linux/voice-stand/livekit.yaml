@@ -1,0 +1,14 @@
+port: 7880
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  node_ip: 127.0.0.1
+  # With a bridge node IP, binding ICE to loopback as well prevents UDP pairing.
+  enable_loopback_candidate: false
+  stun_servers: ["127.0.0.1:3478"]
+keys:
+  voice-stand: voice-stand-test-only-not-a-real-secret
+logging:
+  level: debug

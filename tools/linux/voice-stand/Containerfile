@@ -1,0 +1,13 @@
+FROM docker.io/library/debian:12
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libsdl2-2.0-0 libcurl4 libpng16-16 zlib1g libopenal1 libgl1 libglx-mesa0 \
+    libgl1-mesa-dri libegl1 libglib2.0-0 libasound2 libstdc++6 libgcc-s1 libssl3 \
+    pulseaudio pulseaudio-utils python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY livekit_1.9.7_linux_amd64.tar.gz /var/tmp/
+RUN cd /var/tmp && \
+    echo '9e13fd7709677caf844286e86715eece4cc39c1bbf8be2b0b8d677e85d2c50f6  livekit_1.9.7_linux_amd64.tar.gz' | sha256sum -c && \
+    tar -xzf livekit_1.9.7_linux_amd64.tar.gz -C /usr/local/bin livekit-server && \
+    echo '861113e38e3e9aff7ad4d2087f1f4dc9f79a023c972af73fd629f56f16f09167  /usr/local/bin/livekit-server' | sha256sum -c && \
+    rm livekit_1.9.7_linux_amd64.tar.gz

@@ -1563,6 +1563,14 @@ bool MVD_IsFile(const mvd_t *mvd)
     return mvd->gtv && mvd->gtv->demoplayback;
 }
 
+// Legacy OpenTDM puts ammo in stats 17-22 and the clock in 31.
+static bool legacy_weapon_hud(const mvd_t *mvd, const mvd_player_t *p)
+{
+    int base = mvd->csr->general;
+    return !Q_stricmp(mvd->gamedir, "opentdm") && p->ps.stats[26] == base + 6 &&
+           p->ps.stats[31] == base + 4 && p->ps.stats[22] != base + 4;
+}
+
 // Use one predicate for chase keys, direct selection and the demo player.
 // Death does not turn a participant into a spectator. Mod-specific stats
 // are meaningful only in their own layouts. Leave live relays unchanged.
@@ -1579,7 +1587,8 @@ bool MVD_CanFollow(const mvd_t *mvd, const mvd_player_t *p)
         if (mvd->intermission)
             return p->loadout.valid;
 #endif
-        return !p->ps.stats[STAT_SPECTATOR] && !p->ps.stats[STAT_CHASE];
+        return !p->ps.stats[STAT_CHASE] &&
+               (!p->ps.stats[STAT_SPECTATOR] || legacy_weapon_hud(mvd, p));
     }
     if (!mvd->gamedir[0] || !Q_stricmp(mvd->gamedir, "baseq2"))
         return !p->ps.stats[STAT_SPECTATOR];
@@ -1607,8 +1616,11 @@ static void demo_emit_snapshot(mvd_t *mvd)
     for (i = 0; i < mvd->maxclients; i++) {
         mvd_player_t *p = &mvd->players[i];
         if (MVD_CanFollow(mvd, p)) {
+            loadout_source_t source = tdm ? LO_TDM : LO_DEMO;
+            if (legacy_weapon_hud(mvd, p))
+                source = LO_LEGACY_TDM;
             AH_RecordDemoFrame(&p->loadout, &p->ps, mvd->csr, mvd->configstrings,
-                               i, tdm, p->ammo_boxes);
+                               i, source, p->ammo_boxes);
             count++;
         } else {
             p->loadout.valid = false;
@@ -1697,6 +1709,7 @@ static void demo_emit_snapshot(mvd_t *mvd)
 #endif
         snap = MVD_Malloc(bytes);
         snap->framenum = mvd->framenum;
+        snap->layout_frame = mvd->layout_frame;
         snap->filepos = pos;
         snap->msglen = msg_write.cursize;
         memcpy(snap->data, msg_write.data, msg_write.cursize);
@@ -3452,7 +3465,7 @@ static void MVD_Seek_f(void)
 
             MVD_ParseMessage(mvd);
             mvd->framenum = snap->framenum;
-            mvd->layout_frame = snap->framenum;
+            mvd->layout_frame = snap->layout_frame;
 #if USE_CLIENT
             for (i = 0; i < snap->loadouts; i++) {
                 arena_loadout_t k;

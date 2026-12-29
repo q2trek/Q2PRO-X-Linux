@@ -440,9 +440,29 @@ static void kit_grant(arena_loadout_t *k, const char *name, int w, int pool, int
     if (k->ammo[LO_GRENADES]>0) k->owned[LO_HAND]=true;
 }
 
+static void kit_ammo(arena_loadout_t *k, int pool, int count)
+{
+    k->ammo[pool]=count;
+    if (pool==LO_GRENADES) k->owned[LO_HAND]=count>0;
+}
+
+// OpenTDM writes all six counts together, or freezes them when the HUD is off.
+static void kit_weapon_hud(arena_loadout_t *k, const player_state_t *ps, int pool)
+{
+    const int16_t *s=ps->stats;
+    int16_t counts[LO_POOLS]={s[17],s[18],s[19],s[21],s[20],s[22]};
+    if (k->have_weapon_hud && memcmp(k->weapon_hud,counts,sizeof(counts)) &&
+        (pool<0 || counts[pool]==s[STAT_AMMO])) {
+        for (int p=0;p<LO_POOLS;p++)
+            if (p!=pool && counts[p]>=0) kit_ammo(k,p,counts[p]);
+    }
+    memcpy(k->weapon_hud,counts,sizeof(counts));
+    k->have_weapon_hud=true;
+}
+
 static void kit_observe(arena_loadout_t *k, const player_state_t *ps,
                         const cs_remap_t *csr, const configstring_t *cs,
-                        int active, bool demo, bool tdm, int boxes)
+                        int active, loadout_source_t source, int boxes)
 {
     int pickup=-1;
     int picked=ps->stats[STAT_PICKUP_STRING];
@@ -456,7 +476,7 @@ static void kit_observe(arena_loadout_t *k, const player_state_t *ps,
             k->owned[w]=true;
             pickup=w;
         }
-        if (tdm) {
+        if (source==LO_TDM || source==LO_LEGACY_TDM) {
             int p=pool_id(name);
             if (p<0) p=pool_id(image);
             kit_grant(k,name,w,p,boxes);
@@ -464,7 +484,7 @@ static void kit_observe(arena_loadout_t *k, const player_state_t *ps,
     }
     k->picked=picked;
     k->picked_icon=icon;
-    if (demo) {
+    if (source!=LO_LIVE) {
         // A second pickup can overwrite the first message in one frame.
         // The selected inventory icon still identifies the owned weapon.
         int selected=weapon_id(kit_image(csr,cs,ps->stats[STAT_SELECTED_ICON]));
@@ -472,10 +492,9 @@ static void kit_observe(arena_loadout_t *k, const player_state_t *ps,
     }
     int pool=pool_id(kit_image(csr,cs,ps->stats[STAT_AMMO_ICON]));
     if (active>=0) k->owned[active]=true;
-    if (pool>=0) {
-        k->ammo[pool]=max(0,ps->stats[STAT_AMMO]);
-        if (pool==LO_GRENADES) k->owned[LO_HAND]=k->ammo[pool]>0;
-    }
+    if (source==LO_LEGACY_TDM) kit_weapon_hud(k,ps,pool);
+    else k->have_weapon_hud=false;
+    if (pool>=0) kit_ammo(k,pool,max(0,ps->stats[STAT_AMMO]));
     k->current=active;
     k->bucket=pool;
     kit_acquisitions(k,pickup);
@@ -484,15 +503,16 @@ static void kit_observe(arena_loadout_t *k, const player_state_t *ps,
 #if USE_MVD_CLIENT
 void AH_RecordDemoFrame(arena_loadout_t *k, const player_state_t *ps,
                         const cs_remap_t *csr, const configstring_t *cs,
-                        int slot, bool tdm, int boxes)
+                        int slot, loadout_source_t source, int boxes)
 {
+    bool tdm=source==LO_TDM || source==LO_LEGACY_TDM;
     int pm=ps->pmove.pm_type;
     bool dead=pm==PM_DEAD || pm==PM_GIB || ps->stats[STAT_HEALTH]<=0;
     int model=ps->gunindex & GUNINDEX_MASK;
     int active=model>0 && model<csr->max_models ? gun_id(cs[csr->models+model]) : -1;
     if (active<0) active=weapon_id(kit_image(csr,cs,ps->stats[STAT_HELPICON]));
-    bool warmup=tdm && ps->stats[TDM_PHASE]==csr->general+6 &&
-                !Q_stricmp(cs[csr->general+6],"Warmup");
+    const char *phase=tdm && ps->stats[TDM_PHASE]==csr->general+6 ? cs[csr->general+6] : NULL;
+    bool warmup=phase && (!Q_stricmp(phase,"Warmup") || !Q_stricmp(phase,"Countdown"));
     if (!k->valid || (k->dead && !dead) || (k->warmup && !warmup)) {
         bool respawn=k->valid && k->dead && !dead;
         kit_reset(k,slot,0);
@@ -503,7 +523,7 @@ void AH_RecordDemoFrame(arena_loadout_t *k, const player_state_t *ps,
     }
     k->warmup=warmup;
     k->dead=dead;
-    if (!dead) kit_observe(k,ps,csr,cs,active,true,tdm,boxes);
+    if (!dead) kit_observe(k,ps,csr,cs,active,source,boxes);
 }
 #endif
 
@@ -577,7 +597,7 @@ static void kit_frame(void)
         if (CL_ResolveVwepNameForSlot(player,vwep,sizeof(vwep)))
             active=gun_id(vwep);
     }
-    kit_observe(&kit,&cl.frame.ps,&cl.csr,cl.configstrings,active,false,false,0);
+    kit_observe(&kit,&cl.frame.ps,&cl.csr,cl.configstrings,active,LO_LIVE,0);
 }
 
 typedef struct {

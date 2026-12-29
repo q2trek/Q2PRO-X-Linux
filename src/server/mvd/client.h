@@ -127,6 +127,7 @@ typedef struct {
     int framenum;
     unsigned msglen;
     int64_t filepos;
+    int layout_frame;
 #if USE_CLIENT
     int loadouts;
 #endif

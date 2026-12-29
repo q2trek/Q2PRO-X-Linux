@@ -22,12 +22,11 @@ one class of equal CPUs, which is what every non-hybrid machine is anyway.
 
 #include <stdbool.h>
 
-/* No machine this ships on has more, and a fixed bound keeps every caller
-   free of allocation. */
+/* Maximum number of entries returned by the topology table. */
 #define Q2PROX_CPU_MAX      64
 
 typedef struct {
-    int  cpu_index;             /* logical CPU number within group 0        */
+    int  cpu_index;             /* logical CPU number (group 0 on Windows)  */
     int  efficiency_class;      /* higher is faster; hybrids report 2+      */
     int  smt_sibling_group;     /* logical CPUs of one physical core share  */
 } q2prox_cpu_t;
@@ -40,6 +39,24 @@ typedef struct {
  * rather than refusing to run.
  */
 int Q2PROX_Cpu_Topology(q2prox_cpu_t *out, int max);
+
+#ifdef __linux__
+#include <sched.h>
+
+typedef struct {
+    int logical;
+    int physical;              /* 0 if the core count is unknown */
+} q2prox_cpu_counts_t;
+
+/* Read an explicit sysfs root and affinity mask without using the cache.
+ * Writes up to Q2PROX_CPU_MAX entries. Counts cover the whole mask. */
+q2prox_cpu_counts_t Q2PROX_Cpu_ReadLinux(const char *sysfs, size_t setsize,
+                                       const cpu_set_t *allowed,
+                                       q2prox_cpu_t out[Q2PROX_CPU_MAX]);
+
+/* Counts for the calling thread's affinity on the first topology query. */
+q2prox_cpu_counts_t Q2PROX_Cpu_LinuxCounts(void);
+#endif
 
 /* The highest efficiency class present: anything below it is an E-core. */
 int Q2PROX_Cpu_PerformanceClass(void);

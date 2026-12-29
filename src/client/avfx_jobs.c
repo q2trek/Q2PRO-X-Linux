@@ -35,6 +35,10 @@ the Free Software Foundation; either version 2 of the License, or
 #include "system/system.h"
 #include "system/pthread.h"
 
+#ifdef __linux__
+#include "common/q2prox_cpu_topology.h"
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -290,6 +294,11 @@ void AVFX_Jobs_Init(void)
      * (worker count, affinity, ecores) take effect. */
     if (g_pool_initialised) AVFX_Jobs_Shutdown();
 
+#ifdef __linux__
+    Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_AVFX_JOBS, "%d logical CPU(s) allowed\n",
+                        Q2PROX_Cpu_LinuxCounts().logical);
+#endif
+
     int requested = cl_avfx_cpu_workers
                   ? cl_avfx_cpu_workers->integer
                   : -1;
@@ -304,11 +313,11 @@ void AVFX_Jobs_Init(void)
         SYSTEM_INFO si;
         GetSystemInfo(&si);
         int logical = (int)si.dwNumberOfProcessors;
-#else
-        int logical = 4;     /* conservative fallback */
-#endif
         target = logical - 2;
         if (target < 1) target = 1;
+#else
+        target = 2;     /* Keep the fallback until Linux measurements. */
+#endif
     }
     if (target > AVFX_JOBS_MAX_WORKERS) target = AVFX_JOBS_MAX_WORKERS;
     if (target < 0) target = 0;

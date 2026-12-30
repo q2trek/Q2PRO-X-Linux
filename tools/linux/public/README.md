@@ -1,6 +1,6 @@
 # Q2PRO-X 1.6.2 HF3 for Linux x86-64
 
-[Русский](README_RU.md) · [Download and install](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2)
+[Русский](README_RU.md) · [Download and install](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/1.6.2-hf3-linux.1)
 
 Install the package for your distribution or extract the portable archive
 into a new folder. The game data comes separately.
@@ -68,7 +68,7 @@ address, player and display names, client version, room mode and, for a manual
 room, its name. The service returns connection details and a room token.
 
 To install or update bots, see **Local bots** on the
-[release page](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2).
+[release page](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/1.6.2-hf3-linux.1).
 After installation, you can play offline. If installation fails, do not
 delete the installer state manually.
 
@@ -102,6 +102,6 @@ sudo pacman -Syu --needed python curl libpng sdl2-compat openal
 See `LICENSE` for the GPL-2.0 text, `licenses/` for third-party notices
 and `licenses/ffmpeg/BUILD.txt` for the FFmpeg build settings.
 The package includes the FFmpeg source in `third-party-sources/ffmpeg-8.1.1.tar.xz`.
-See `BUILD_INFO.txt` for the commit ID and GitHub for the [Linux source code](https://github.com/q2trek/Q2PRO-X-Linux/tree/v1.6.2-hf3-linux.2).
+See `BUILD_INFO.txt` for the commit ID and GitHub for the [Linux source code](https://github.com/q2trek/Q2PRO-X-Linux/tree/1.6.2-hf3-linux.1).
 
 This software is based in part on the work of the Independent JPEG Group.

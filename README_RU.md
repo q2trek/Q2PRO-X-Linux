@@ -1,6 +1,6 @@
 # Q2PRO-X для Linux x86-64
 
-[Скачать 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2) · [Первый запуск](tools/linux/public/README_RU.md) · [Сборка из исходников (EN)](docs/porting/LINUX.md) · [English](README.md)
+[Скачать 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/1.6.2-hf3-linux.1) · [Первый запуск](tools/linux/public/README_RU.md) · [Сборка из исходников (EN)](docs/porting/LINUX.md) · [English](README.md)
 
 Неофициальный порт [Q2PRO-X от ly](https://github.com/Quake-Journey/Q2PRO-X-Source).
 

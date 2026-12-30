@@ -7,11 +7,12 @@ if [[ $# != 2 || ! -d $1 || -z $2 ]]; then
     echo "Usage: bash $0 RUNTIME OUT_DIR" >&2
     exit 1
 fi
-version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-2}
-if [[ ! $version =~ ^1\.6\.2\.3-[0-9]+$ ]]; then
+version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3.1-1}
+if [[ ! $version =~ ^1\.6\.2\.3\.([1-9][0-9]*)-[1-9][0-9]*$ ]]; then
     echo "Invalid package version: $version" >&2
     exit 1
 fi
+linux_revision=${BASH_REMATCH[1]}
 mkdir -p "$2"
 out=$(cd "$2" && pwd -P)
 work=$(mktemp -d)
@@ -65,4 +66,4 @@ mksquashfs AppDir payload -noappend -no-xattrs -all-root -comp zstd \
     -no-progress -mkfs-time "$epoch" -all-time "$epoch"
 cat runtime payload > image
 chmod 755 image
-mv image "$out/q2prox-1.6.2-hf3-linux.${version##*-}-x86_64.AppImage"
+mv image "$out/q2prox-1.6.2-hf3-linux.${linux_revision}-x86_64.AppImage"

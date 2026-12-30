@@ -1,6 +1,6 @@
 # Q2PRO-X 1.6.2 HF3 для Linux x86-64
 
-[English](README.md) · [Скачать и установить](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2)
+[English](README.md) · [Скачать и установить](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/1.6.2-hf3-linux.1)
 
 Установите пакет для своего дистрибутива или распакуйте переносимую сборку
 в новую папку. Игровые файлы понадобятся отдельно.
@@ -70,7 +70,7 @@ q2prox
 комнаты, если она выбрана. Служба возвращает данные подключения и токен комнаты.
 
 Чтобы установить или обновить ботов, откройте раздел «Локальные боты»
-на [странице выпуска](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2).
+на [странице выпуска](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/1.6.2-hf3-linux.1).
 После установки можно играть без сети. Если установка не удалась,
 не удаляйте состояние установщика вручную.
 
@@ -105,6 +105,6 @@ sudo pacman -Syu --needed python curl libpng sdl2-compat openal
 Текст GPL-2.0 находится в файле `LICENSE`. Лицензии библиотек лежат в папке `licenses/`.
 Параметры сборки FFmpeg указаны в `licenses/ffmpeg/BUILD.txt`, исходники лежат в архиве
 `third-party-sources/ffmpeg-8.1.1.tar.xz`. В файле `BUILD_INFO.txt` указан
-коммит [исходников для Linux](https://github.com/q2trek/Q2PRO-X-Linux/tree/v1.6.2-hf3-linux.2).
+коммит [исходников для Linux](https://github.com/q2trek/Q2PRO-X-Linux/tree/1.6.2-hf3-linux.1).
 
 This software is based in part on the work of the Independent JPEG Group.

@@ -5,8 +5,8 @@ if [[ $# != 2 || ! -d $1 || -z $2 ]]; then
     echo "Usage: bash $0 RUNTIME OUT_DIR" >&2
     exit 1
 fi
-version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-2}
-if [[ ! $version =~ ^1\.6\.2\.3-([1-9][0-9]*)$ ]]; then
+version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3.1-1}
+if [[ ! $version =~ ^1\.6\.2\.3\.[1-9][0-9]*-([1-9][0-9]*)$ ]]; then
     echo "Invalid package version: $version" >&2
     exit 1
 fi
@@ -22,7 +22,7 @@ bash "$script_dir/install.sh" "$runtime" "$tmp/stage"
 tar -C "$tmp/stage" -czf "$tmp/SOURCES/payload.tar.gz" .
 cat > "$tmp/SPECS/q2prox.spec" <<'SPEC'
 Name: q2prox
-Version: 1.6.2.3
+Version: %{package_version}
 Release: %{package_release}
 Summary: Q2PRO-X Linux client and dedicated server
 License: GPL-2.0-or-later
@@ -48,5 +48,5 @@ tar -xzf %{SOURCE0} -C %{buildroot}
 /usr/share/applications/io.github.q2trek.Q2PROX.desktop
 /usr/share/icons/hicolor/32x32/apps/io.github.q2trek.Q2PROX.png
 SPEC
-rpmbuild -bb --define "_topdir $tmp" --define "package_release $release" "$tmp/SPECS/q2prox.spec"
-cp "$tmp/RPMS/x86_64/q2prox-1.6.2.3-$release.x86_64.rpm" "$out/"
+rpmbuild -bb --define "_topdir $tmp" --define "package_version ${version%-*}" --define "package_release $release" "$tmp/SPECS/q2prox.spec"
+cp "$tmp/RPMS/x86_64/q2prox-$version.x86_64.rpm" "$out/"

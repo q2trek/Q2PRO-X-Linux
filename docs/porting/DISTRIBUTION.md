@@ -4,10 +4,10 @@ For installation and data import, see the player guides in
 [English](../../tools/linux/public/README.md) and
 [Russian](../../tools/linux/public/README_RU.md).
 
-Build from one clean, full Git clone. The tag `v1.6.2-hf3-linux.2`, source
+Build from one clean, full Git clone. The tag `1.6.2-hf3-linux.1`, source
 archive and binaries must identify the same commit. Native packages use
-`1.6.2.3-2` for 1.6.2, hotfix 3, Linux revision 2. Bump the revision in
-the tag, filenames and packages together for a rebuild.
+`1.6.2.3.1-1` for 1.6.2, hotfix 3, Linux.1, packaging revision 1.
+Keep the Linux revision in the tag, filenames and packages in sync.
 
 ## Export a source snapshot
 
@@ -34,7 +34,7 @@ of these three files.
   test -z "$existing"
   count=$(git rev-list --count "$sha")
   version="r${count}~${sha:0:7}"
-  name=q2prox-1.6.2-hf3-linux.2-source
+  name=q2prox-1.6.2-hf3-linux.1-source
   out=$(mktemp -d "$HOME/q2prox-source.XXXXXXXX")
   printf '%s\n' "$version" > "$out/VERSION"
   printf '%s\n' "$sha" > "$out/COMMIT"
@@ -78,7 +78,7 @@ use the corresponding archive filename.
 work=$(mktemp -d "$HOME/q2prox-stage.XXXXXXXX")
 out="$work/packages"
 full=q2prox-1.6.2-hf3-linux-x86_64
-name=q2prox-1.6.2-hf3-linux.2-x86_64
+name=q2prox-1.6.2-hf3-linux.1-x86_64
 runtime="$work/$name"
 mkdir "$out" &&
   (cd dist/linux-release/candidate && sha256sum -c SHA256SUMS &&
@@ -98,7 +98,7 @@ imports in a separate profile. Keep the staged tree unchanged.
 ## Build packages
 
 Use the same shell and choose the command for your target. Each script
-takes the staged runtime and an output directory outside it. Set `export Q2PROX_PACKAGE_VERSION=1.6.2.3-2` before packaging.
+takes the staged runtime and an output directory outside it. Set `export Q2PROX_PACKAGE_VERSION=1.6.2.3.1-1` before packaging.
 
 | Format | Command | Build tools |
 | --- | --- | --- |

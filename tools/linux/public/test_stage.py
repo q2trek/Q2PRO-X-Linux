@@ -112,7 +112,7 @@ class StageTests(unittest.TestCase):
                             if name == library and missing:
                                 continue
                             data = b"substituted" if name == library else name.encode()
-                            member = tarfile.TarInfo("q2prox-1.6.2-hf3-linux.2-x86_64/" + name)
+                            member = tarfile.TarInfo("q2prox-1.6.2-hf3-linux.1-x86_64/" + name)
                             member.size = len(data)
                             tar.addfile(member, io.BytesIO(data))
                     digest = hashlib.sha256(archive.read_bytes()).hexdigest()

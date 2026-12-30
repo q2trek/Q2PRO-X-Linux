@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Import local game data or launch Q2PRO-X from any working directory."""
+
+import filecmp
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import sys
+import tempfile
+import zipfile
+
+
+HF5 = "q2prox-1.6-hf5-runtime-resources.zip"
+HF9 = "q2prox-1.6-hf9-menu-weather-and-hdr.zip"
+ARCHIVES = {
+    HF5: "fb363457349cfe10e411213564f7e154ec4e0564df3f58c511089ab5b62dbce3",
+    HF9: "9803ed2ad60d002d12265b875b15ed7d739c4e1414fac86929a60bd139016994",
+}
+HEALTH = "baseq2/q2prox_health_ambient.pak"
+WEATHER = "baseq2/zzzz-q2pro-x-menu-weather.pak"
+STOCK = "baseq2/pak0.pak"
+HELP = f"""Usage: q2prox [--server] [game arguments]
+       q2prox --import DIR
+       q2prox [--server] --version
+
+Put these files in DIR, then run q2prox --import DIR once:
+  {HF5}
+  {HF9}
+  pak0.pak and optional pak1.pak from Quake II (or in DIR/baseq2/)
+Run q2prox to play or q2prox --server +map base1 to host."""
+
+
+def check_pak(path):
+    error = f"Invalid Quake II PAK: {path.name}"
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        if not 12 <= size <= 0x7fffffff:
+            raise ValueError(error)
+        magic, offset, length = struct.unpack("<4sII", f.read(12))
+        if (magic != b"PACK" or offset < 12 or offset + length > size
+                or not 0 < length <= 64 * (1 << 20) or length % 64):
+            raise ValueError(error)
+        f.seek(offset)
+        found_base1 = False
+        for raw, pos, count in struct.iter_unpack("<56sII", f.read(length)):
+            # Stock monster skins use internal ../ aliases.
+            name = os.path.normpath(raw.split(b"\0")[0].replace(b"\\", b"/"))
+            if (name in (b".", b"..") or name.startswith((b"/", b"../"))
+                    or pos < 12 or pos + count > size):
+                raise ValueError(error)
+            if name.lower() == b"maps/base1.bsp":
+                f.seek(pos)
+                found_base1 = count >= 8 and f.read(8) == struct.pack("<4sI", b"IBSP", 38)
+        if path.name == "pak0.pak" and not found_base1:
+            raise ValueError(f"{error} (missing Quake II maps/base1.bsp)")
+
+
+def resource(archive, name):
+    if archive == HF9:
+        return WEATHER if name == WEATHER else None
+    if name == "third_party/runtime/alsoft.ini":
+        return "alsoft.ini"
+    if name == HEALTH:
+        return name
+    for folder, extensions in (
+        ("baseq2/pics/", (".png",)),
+        ("baseq2/sound/", (".wav",)),
+        ("baseq2/q2pro-x/", (".png", ".jpg", ".q2drmat", ".avsm", ".q2ct", ".q2svshape")),
+    ):
+        if name.startswith(folder) and name.endswith(extensions):
+            return name
+
+
+def unpack(source, stage):
+    for filename, expected in ARCHIVES.items():
+        path = source / filename
+        if not path.is_file():
+            raise ValueError(f"Missing file: {path}")
+        with path.open("rb") as f:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError(f"SHA-256 mismatch: {path}")
+            f.seek(0)
+            with zipfile.ZipFile(f) as archive:
+                for entry in archive.infolist():
+                    name = resource(filename, entry.filename)
+                    if not name:
+                        continue
+                    if (".." in Path(name).parts or "\\" in name
+                            or stat.S_ISLNK(entry.external_attr >> 16)):
+                        raise ValueError(f"Unsafe ZIP entry: {name}")
+                    target = stage / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(entry) as src, target.open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+
+
+def import_data(source, profile):
+    stock = source if (source / "pak0.pak").is_file() else source / "baseq2"
+    if not (stock / "pak0.pak").is_file():
+        raise ValueError(f"Missing pak0.pak in {source} or its baseq2 directory")
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=profile.parent) as tmp:
+        stage = Path(tmp)
+        (stage / "baseq2").mkdir()
+        for name in ("pak0.pak", "pak1.pak"):
+            pak = stock / name
+            if name == "pak1.pak" and not os.path.lexists(pak):
+                continue
+            if not pak.is_file():
+                raise ValueError(f"Expected a regular file: {pak}")
+            copy = stage / "baseq2" / name
+            shutil.copyfile(pak, copy)
+            check_pak(copy)
+        unpack(source, stage)
+
+        # Check every conflict before publishing. Link complete files only, pak0 last.
+        pending = []
+        for src in stage.rglob("*"):
+            if not src.is_file():
+                continue
+            relative = src.relative_to(stage)
+            dst = profile / relative
+            if dst.is_symlink() or any((profile / p).is_symlink() for p in relative.parents):
+                raise ValueError(f"Refusing a symlink in the profile: {dst}")
+            if not dst.exists():
+                pending.append((src, dst))
+            elif not dst.is_file() or (relative != Path("alsoft.ini")
+                                       and not filecmp.cmp(src, dst, shallow=False)):
+                raise ValueError(f"Existing file differs. Back it up and move it aside: {dst}")
+        for src, dst in sorted(pending, key=lambda pair: pair[1].name == "pak0.pak"):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.link(src, dst)
+    print(f"Game data ready in {profile}")
+
+
+def main(args):
+    server = args[:1] == ["--server"]
+    if server:
+        args = args[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(HELP)
+        return
+    binary = Path(__file__).resolve().with_name("q2proded" if server else "Q2PRO-X")
+    if args and args[0] in ("-v", "--version"):
+        os.execv(binary, [binary, "--version"])
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    profile = (data if data.is_absolute() else Path.home() / ".local/share") / "q2prox"
+    if args[:1] == ["--import"]:
+        if server or len(args) != 2:
+            sys.exit(HELP)
+        import_data(Path(args[1]), profile)
+        return
+    for name in (STOCK, HEALTH, WEATHER):
+        if not (profile / name).is_file():
+            sys.exit(f"Missing {profile / name}\n{HELP}")
+    os.execv(binary, [binary, "+set", "homedir", profile, *args])
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        sys.exit(f"q2prox: {exc}")

@@ -298,17 +298,32 @@ static void modcfg_rollback(void)
         return;
 
     modcfg_restoring = true;
+#if defined(__linux__) && USE_VOICECHAT
+    cvar_t *restored_mic = NULL;
+#endif
 
     for (int i = 0; i < Q2PROX_ModCfgRtRestoreCvarCount(&modcfg_rt); i++) {
         q2px_modcfg_rt_cvar_restore_t r;
         if (!Q2PROX_ModCfgRtRestoreCvar(&modcfg_rt, i, &r))
             break;
-        if (r.baseline)
-            Cvar_Set(r.name, r.baseline);
+        if (r.baseline) {
+#if defined(__linux__) && USE_VOICECHAT
+            if (!Q_stricmp(r.name, "vc_mic_device"))
+                restored_mic = Cvar_Set(r.name, r.baseline);
+            else
+#endif
+                Cvar_Set(r.name, r.baseline);
+        }
         /* A cvar the preset invented has no baseline to restore: leaving it
          * defined but unowned is honest, and deleting a cvar at runtime is
          * not something the engine supports safely. */
     }
+#if defined(__linux__) && USE_VOICECHAT
+    // FROM_CODE skips changed callbacks. Reconcile only after rolling back
+    // the whole preset so capture uses the final microphone permission.
+    if (restored_mic && restored_mic->changed)
+        restored_mic->changed(restored_mic);
+#endif
     for (int i = 0; i < Q2PROX_ModCfgRtRestoreBindCount(&modcfg_rt); i++) {
         q2px_modcfg_rt_bind_restore_t r;
         if (!Q2PROX_ModCfgRtRestoreBind(&modcfg_rt, i, &r))

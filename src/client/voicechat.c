@@ -83,6 +83,8 @@ static char             s_status_extra[256];    // appended to status string on 
 static char             s_room_name[128];       // current connected room
 static char             s_room_game_server[128];// canonical game_server the room was derived from
 static bool             s_ptt_active;
+static int              s_vad_hangover;
+static bool             s_vad_active;
 static unsigned         s_error_time_ms;        // com_localTime when state entered VC_ERROR
 static unsigned         s_error_retry_count;    // count of retries attempted since last successful connect
 
@@ -253,9 +255,21 @@ static void lk_on_connected(const char *room)
     vc_open_capture();
 }
 
+static void vc_clear_room(void)
+{
+    for (int i = 0; i < s_num_participants; i++)
+        vc_destroy_participant_audio(&s_participants[i]);
+    s_room_name[0] = '\0';
+    s_num_participants = 0;
+}
+
 static void lk_on_disconnected(const char *reason)
 {
     vc_close_capture();
+#ifdef __linux__
+    // Initial subscriptions may have created sources before Connect failed.
+    vc_clear_room();
+#endif
     if (s_state == VC_CONNECTED) {
         // relay drop — auto-reconnect via next VC_Frame tick
         vc_set_state(VC_IDLE, NULL);
@@ -453,9 +467,42 @@ static void vc_destroy_participant_audio(vc_participant_t *p)
    OpenAL capture
    ---------------------------------------------------------------------- */
 
+#ifdef __linux__
+static bool vc_valid_mode(void)
+{
+    // The cvar integer parser also maps malformed strings such as 0x0g to zero.
+    return !strcmp(vc_ptt_mode->string, "0") || !strcmp(vc_ptt_mode->string, "1");
+}
+
+static bool vc_capture_allowed(void)
+{
+    return s_state == VC_CONNECTED && vc_enable->integer && vc_mic_enable->integer && vc_valid_mode();
+}
+
+static void vc_capture_changed(cvar_t *var)
+{
+    // Drop buffered samples and authorization from the previous mode or device.
+    vc_close_capture();
+    vc_open_capture();
+}
+#endif
+
+static bool vc_tx_active(void)
+{
+#ifdef __linux__
+    return s_mic_open && vc_capture_allowed() && (vc_ptt_mode->integer ? s_ptt_active : s_vad_active);
+#else
+    return s_ptt_active && vc_mic_enable->integer;
+#endif
+}
+
 static void vc_open_capture(void)
 {
+#ifdef __linux__
+    if (!vc_capture_allowed())
+#else
     if (!vc_mic_enable->integer)
+#endif
         return;
     if (s_started != SS_OAL || !qal_capture_available) {
         Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "mic unavailable: requires OpenAL\n");
@@ -488,6 +535,10 @@ static void vc_open_capture(void)
 
 static void vc_close_capture(void)
 {
+#ifdef __linux__
+    s_ptt_active = s_vad_active = false;
+    s_vad_hangover = 0;
+#endif
     if (!s_mic_open)
         return;
     qalcCaptureStop(s_cap_device);
@@ -839,10 +890,7 @@ static void vc_do_leave(void)
     vc_cancel_prepare();
     vc_close_capture();
     vc_lk_disconnect();
-    for (int i = 0; i < s_num_participants; i++)
-        vc_destroy_participant_audio(&s_participants[i]);
-    s_room_name[0] = '\0';
-    s_num_participants = 0;
+    vc_clear_room();
     vc_set_state(VC_IDLE, NULL);
 }
 
@@ -912,8 +960,27 @@ static void vc_ptt_down_f(void)
      * microphone - a server (directly or through text it stored) is refused. */
     if (S_ServerControlCommandRefused())
         return;
+#ifdef __linux__
+    if (s_ptt_active || !s_mic_open || !vc_capture_allowed() || !vc_ptt_mode->integer)
+        return;
+
+    // A slow frame can leave several frames (or a partial one) in OpenAL.
+    // Discard exactly the samples already available at the press boundary.
+    ALCint pending = vc_mic_available() ? QAL_GetCaptureSamples(s_cap_device) : -1;
+    if (pending < 0) {
+        vc_close_capture();
+        return;
+    }
+    int16_t discard[VC_FRAME_SAMPLES];
+    while (pending > 0) {
+        ALCint n = min(pending, VC_FRAME_SAMPLES);
+        qalcCaptureSamples(s_cap_device, discard, n);
+        pending -= n;
+    }
+#else
     if (s_state != VC_CONNECTED)
         return;
+#endif
     s_ptt_active = true;
     vc_hf1_unmutes++;
     vc_lk_set_mic_muted(false);
@@ -947,12 +1014,14 @@ static void vc_mic_toggle_f(void)
         return;
     Cvar_SetInteger(vc_mic_enable, !vc_mic_enable->integer, FROM_CONSOLE);
     Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "mic %s\n", vc_mic_enable->integer ? "enabled" : "disabled");
+#ifndef __linux__
     if (s_state == VC_CONNECTED) {
         if (vc_mic_enable->integer)
             vc_open_capture();
         else
             vc_close_capture();
     }
+#endif
 }
 
 static void vc_mic_list_f(void)
@@ -992,6 +1061,19 @@ static void vc_mic_list_f(void)
                i - 1);
 }
 
+void VC_PickMicrophone(const char *device, from_t from)
+{
+#ifdef __linux__
+    // Reselecting a reconnected device must retry even when its name is unchanged.
+    if (vc_mic_device && !strcmp(device, vc_mic_device->string))
+        vc_capture_changed(vc_mic_device);
+    else
+        Cvar_SetEx("vc_mic_device", device, from);
+#else
+    Cvar_Set("vc_mic_device", device);
+#endif
+}
+
 static void vc_mic_pick_f(void)
 {
     /* HF1 round 4: "Servers cannot control sound" covers voice chat and the
@@ -1005,7 +1087,7 @@ static void vc_mic_pick_f(void)
     }
     int want = atoi(Cmd_Argv(1));
     if (want == 0) {
-        Cvar_Set("vc_mic_device", "(default)");
+        VC_PickMicrophone("(default)", FROM_CONSOLE);
         const ALCchar *def = QAL_GetDefaultCaptureDevice();
         Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "vc_mic_device = (default) -> %s\n",
                    (def && *def) ? def : "system default");
@@ -1015,7 +1097,7 @@ static void vc_mic_pick_f(void)
     int i = 1;
     while (list && *list) {
         if (i == want) {
-            Cvar_Set("vc_mic_device", list);
+            VC_PickMicrophone(list, FROM_CONSOLE);
             Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "vc_mic_device = \"%s\"\n", list);
             return;
         }
@@ -1056,16 +1138,19 @@ static void vc_rebuild_mic_list(void)
     Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "mic list built (%d extra device%s + default); raw: %s\n",
                count, count == 1 ? "" : "s", buf);
 
-    // If persisted value is not in current list (stale from old session /
-    // different OS sound setup), snap back to "(default)" so the strings
-    // widget can find a match on menu open.
     /* HF1: only a real device list can prove the saved microphone is gone.
      * While capture is unavailable (sound starting, software engine) the
      * saved choice is kept. */
     if (list && !current_matches && vc_mic_device) {
+#ifdef __linux__
+        // A missing pinned microphone does not authorize capture from another device.
+        Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "selected mic unavailable: %s\n",
+                           vc_mic_device->string);
+#else
         Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "mic device \"%s\" not found in current list; resetting to (default)\n",
                    vc_mic_device->string);
         Cvar_SetByVar(vc_mic_device, "(default)", FROM_CODE);
+#endif
     }
 }
 
@@ -1217,9 +1302,13 @@ static void vc_status_f(void)
     Com_Printf("  mic enable: %s\n", vc_mic_enable->integer ? "yes" : "no");
     Com_Printf("  mic device: %s\n",
                vc_mic_device->string[0] ? vc_mic_device->string : "(default)");
-    Com_Printf("  ptt mode:  %s%s\n",
-               vc_ptt_mode->integer ? "push-to-talk" : "VAD",
-               s_ptt_active && vc_mic_enable->integer ? "  [TX ACTIVE]" : "");
+    const char *mode = vc_ptt_mode->integer ? "push-to-talk" : "VAD";
+#ifdef __linux__
+    Com_Printf("  capture:    %s\n", s_mic_open ? "open" : "closed");
+    if (!vc_valid_mode())
+        mode = "invalid vc_ptt_mode (expected 0 or 1), TX blocked";
+#endif
+    Com_Printf("  ptt mode:  %s%s\n", mode, vc_tx_active() ? "  [TX ACTIVE]" : "");
 
     // Participants.
     Com_Printf("  participants: %d\n", s_num_participants);
@@ -1280,28 +1369,30 @@ static void vc_tick_capture(void)
     if (!s_mic_open)
         return;
 
-    bool transmit;
-    if (vc_ptt_mode->integer == 1) {
-        transmit = s_ptt_active;
-    } else {
-        // VAD mode: always read, threshold applied in publish
-        transmit = true;
+#ifdef __linux__
+    if (!vc_capture_allowed()) {
+        vc_close_capture();
+        return;
     }
-
+#endif
     if (s_started != SS_OAL || !qal_capture_available) {
         vc_close_capture();     // backend went away without telling us
         return;
     }
 
     ALCint available = QAL_GetCaptureSamples(s_cap_device);
+#ifdef __linux__
+    if (available < 0) {
+        vc_close_capture();
+        Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "mic unavailable: capture device disconnected\n");
+        return;
+    }
+#endif
     if (available < VC_FRAME_SAMPLES)
         return;
 
     int16_t pcm[VC_FRAME_SAMPLES];
     qalcCaptureSamples(s_cap_device, pcm, VC_FRAME_SAMPLES);
-
-    if (!transmit)
-        return;
 
     if (vc_ptt_mode->integer == 0) {
         // RMS VAD with hangover.
@@ -1309,7 +1400,6 @@ static void vc_tick_capture(void)
         // drop frames mid-word, producing the classic "words getting cut"
         // symptom. We keep transmitting for VC_VAD_HANGOVER_FRAMES after
         // the last above-threshold frame — ~300 ms at 48 kHz / 10 ms frames.
-        static int s_vad_hangover = 0;
         enum { VC_VAD_HANGOVER_FRAMES = 30 };
 
         float sum = 0.0f;
@@ -1324,9 +1414,18 @@ static void vc_tick_capture(void)
         } else if (s_vad_hangover > 0) {
             s_vad_hangover--;
         } else {
+            s_vad_active = false;
             return;
         }
+        s_vad_active = true;
     }
+
+#ifdef __linux__
+    if (!vc_tx_active())
+#else
+    if (vc_ptt_mode->integer == 1 && !s_ptt_active)
+#endif
+        return;
 
     // Apply gain
     if (vc_input_gain->value != 1.0f) {
@@ -1382,6 +1481,10 @@ void VC_Init(void)
     vc_mic_device      = Cvar_Get("vc_mic_device",      "(default)",               global_flag);
     vc_mic_device_list = Cvar_Get("vc_mic_device_list", "\"(default)\"",           CVAR_ROM);
     vc_rebuild_mic_list();
+#ifdef __linux__
+    vc_enable->changed = vc_mic_enable->changed = vc_capture_changed;
+    vc_ptt_mode->changed = vc_mic_device->changed = vc_capture_changed;
+#endif
 
     if (Q2PROX_FeatureAvailable(QFEAT_VOICE))
         Cmd_Register(vc_commands);
@@ -1587,6 +1690,15 @@ const char *VC_GetStatusString(void)
             snprintf(buf, sizeof(buf), "[VOICE: %s | tx/rx unavailable: requires OpenAL]", s_room_name);
             return buf;
         }
+#ifdef __linux__
+        if (!vc_valid_mode())
+            return "[VOICE: invalid vc_ptt_mode (expected 0 or 1), TX blocked]";
+        if (vc_mic_enable->integer && vc_mic_available() && !s_mic_open) {
+            snprintf(buf, sizeof(buf), "[VOICE: mic unavailable: %s | select a capture device]",
+                     vc_mic_device->string[0] ? vc_mic_device->string : "(default)");
+            return buf;
+        }
+#endif
         if (vc_mic_enable->integer && !vc_mic_available()) {
             snprintf(buf, sizeof(buf), "[VOICE: %s | mic unavailable: requires OpenAL capture]", s_room_name);
             return buf;
@@ -1595,8 +1707,7 @@ const char *VC_GetStatusString(void)
         // is held or VAD is actively transmitting.
         // Participant count excludes the local user (s_participants holds
         // remote peers only — see lk_on_participant_join).
-        const char *tx =
-            (s_state == VC_CONNECTED && s_ptt_active && vc_mic_enable->integer) ? " | TX" : "";
+        const char *tx = vc_tx_active() ? " | TX" : "";
         if (s_num_participants > 0)
             snprintf(buf, sizeof(buf), "[VOICE: %s | %d peer%s%s]",
                      s_room_name, s_num_participants,

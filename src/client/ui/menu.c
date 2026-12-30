@@ -1906,6 +1906,11 @@ static void SpinControl_Push(menuSpinControl_t *s)
 {
     int val = s->cvar->integer;
 
+#if defined(__linux__)
+    if (!strcmp(s->cvar->name, "vc_ptt_mode") &&
+        strcmp(s->cvar->string, "0") && strcmp(s->cvar->string, "1"))
+        val = -1;
+#endif
     if (val < 0 || val >= s->numItems)
         s->curvalue = -1;
     else
@@ -1985,6 +1990,12 @@ static void SpinControl_ApplyLive(menuSpinControl_t *s)
 
 static void SpinControl_Pop(menuSpinControl_t *s)
 {
+#if defined(__linux__)
+    if (!strcmp(s->cvar->name, "vc_ptt_mode")) {
+        if (s->curvalue >= 0 && s->curvalue <= 1 && s->curvalue < s->numItems)
+            Cvar_SetByVar(s->cvar, s->curvalue ? "1" : "0", FROM_MENU);
+    } else
+#endif
     if (s->curvalue >= 0 && s->curvalue < s->numItems)
         Cvar_SetInteger(s->cvar, s->curvalue, FROM_MENU);
     /* A dependency/ROM/cheat guard may reject the menu's proposed value. */

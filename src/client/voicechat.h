@@ -4,13 +4,15 @@
 
 #pragma once
 
-#include <stdbool.h>
+#include "shared/shared.h"
+#include "common/cmd.h"
 
 void   VC_Init(void);
 void   VC_Shutdown(void);
 void   VC_Frame(int msec);
 void   VC_OnServerActive(void);
 void   VC_OnDisconnect(void);
+void   VC_PickMicrophone(const char *device, from_t from);
 bool   VC_IsConnected(void);
 const char *VC_GetStatusString(void);
 bool   VC_IsSpeaking(const char *identity);

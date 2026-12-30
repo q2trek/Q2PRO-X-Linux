@@ -21,6 +21,7 @@ on Push also lets the list reflect hot-plugged devices.
 
 #include "ui.h"
 #include "../sound/qal.h"
+#include "../voicechat.h"
 
 #define VOICEMIC_DEFAULT_NAME  "(default)"
 
@@ -40,7 +41,7 @@ static menuSound_t VoiceMic_Activate(menuCommon_t *self)
                                              : (self->name ? self->name : "");
     if (!*target)
         return QMS_BEEP;
-    Cvar_Set("vc_mic_device", target);
+    VC_PickMicrophone(target, FROM_MENU);
     Com_SubsystemPrintf(PRINT_ALL, PRINT_SUBSYSTEM_VOICE, "vc_mic_device = \"%s\"\n", target);
     UI_PopMenu();
     return QMS_OUT;

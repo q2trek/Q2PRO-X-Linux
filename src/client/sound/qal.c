@@ -1453,8 +1453,17 @@ int QAL_GetSampleRate(void)
 ALCint QAL_GetCaptureSamples(ALCdevice *cap_device)
 {
     ALCint count = 0;
-    if (cap_device && qal_cap.getIntegerv)
+    if (cap_device && qal_cap.getIntegerv) {
+#ifdef __linux__
+        if (qalcIsExtensionPresent(cap_device, "ALC_EXT_disconnect")) {
+            ALCint connected = ALC_TRUE;
+            qal_cap.getIntegerv(cap_device, ALC_CONNECTED, 1, &connected);
+            if (!connected)
+                return -1;
+        }
+#endif
         qal_cap.getIntegerv(cap_device, ALC_CAPTURE_SAMPLES, 1, &count);
+    }
     return count;
 }
 

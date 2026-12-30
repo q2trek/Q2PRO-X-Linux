@@ -469,6 +469,10 @@ static void Parse_Spin(menuFrameWork_t *menu, menuType_t type)
 
     const char *name = Cmd_Argv(cmd_optind);
     const char *cvar = Cmd_Argv(cmd_optind + 1);
+#if defined(__linux__)
+    if (type == MTYPE_SPINCONTROL && !strcmp(cvar, "vc_room_mode"))
+        options.generic.type = type = MTYPE_STRINGS;
+#endif
     if (Q2PROX_NameHidden(cvar))
         return;
     show_if_t condition = parse_show_if(show_if);

@@ -59,7 +59,7 @@ BINARIES = ("Q2PRO-X", "q2proded", "gamex86_64.so")
 MESON_OPTIONS = (
     "-Dbuildtype=release", "-Dmapgen=false", "-Dsystem-wide=false",
     "-Dx11=disabled", "-Dwayland=disabled", "-Davcodec=enabled", "-Dffmpeg-root=/ffmpeg",
-    "-Dotx-local=disabled", "--force-fallback-for=libjpeg", "-Dlibjpeg=enabled",
+    "-Dotx-local=enabled", "--force-fallback-for=libjpeg", "-Dlibjpeg=enabled",
 )
 VOICE_OPTIONS = (
     "-Dvoicechat=enabled", f"-Dcpp_link_args=['-Wl,-rpath-link,{LIVEKIT_MOUNT}/lib']",
@@ -568,7 +568,7 @@ def build_container(src, image, network, *args, read_only=False, run_options=())
 def require_build_config(config, version_bytes, *, voice=True):
     version = version_bytes.decode().partition("\n")[0].strip()
     lines = config.splitlines()
-    for macro, flag in (("USE_JPG", 1), ("USE_AVCODEC", 1), ("USE_VOICECHAT", int(voice)), ("USE_OTX_LOCAL", 0)):
+    for macro, flag in (("USE_JPG", 1), ("USE_AVCODEC", 1), ("USE_VOICECHAT", int(voice)), ("USE_OTX_LOCAL", 1)):
         if f"#define {macro} {flag}" not in lines:
             raise ReleaseError(f"config.h: нет {macro} {flag}")
     if version == "r666~unknown" or f'#define VERSION "{version}"' not in lines:
@@ -1415,7 +1415,7 @@ def require_distro_features(driver, result, *, voice=True):
         raise ReleaseError("q2prox_feature_info: Xvfb не подтвердил llvmpipe")
     voice_status = b"available" if voice else b"unavailable"
     for feature, status in ((b"voice", voice_status), (b"music_playback", b"available"),
-                            (b"otx_local", b"unavailable")):
+                            (b"otx_local", b"available")):
         expected = feature + b": " + status
         if [line for line in lines if line.startswith(feature + b":")] != [expected]:
             raise ReleaseError(f"q2prox_feature_info: требуется {expected.decode()}")

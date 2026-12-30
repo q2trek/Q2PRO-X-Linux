@@ -569,7 +569,7 @@ signal.pause()
     def test_config_uses_pinned_version_and_requires_jpeg(self):
         version = b"r4~abcdef1\n"
         config = ('#define VERSION "r4~abcdef1"\n#define USE_JPG 1\n'
-                  '#define USE_AVCODEC 1\n#define USE_VOICECHAT 1\n#define USE_OTX_LOCAL 0\n')
+                  '#define USE_AVCODEC 1\n#define USE_VOICECHAT 1\n#define USE_OTX_LOCAL 1\n')
         release.require_build_config(config, version)
         for invalid in (config.replace("USE_JPG 1", "USE_JPG 0"),
                         config.replace("r4~abcdef1", "r666~unknown")):
@@ -578,9 +578,9 @@ signal.pause()
 
     def test_build_rejects_each_wrong_feature_macro(self):
         config = ('#define VERSION "r4~abc1234"\n#define USE_JPG 1\n'
-                  '#define USE_AVCODEC 1\n#define USE_VOICECHAT 1\n#define USE_OTX_LOCAL 0\n')
+                  '#define USE_AVCODEC 1\n#define USE_VOICECHAT 1\n#define USE_OTX_LOCAL 1\n')
         release.require_build_config(config, b"r4~abc1234\n")
-        for macro, flag in (("USE_AVCODEC", 1), ("USE_VOICECHAT", 1), ("USE_OTX_LOCAL", 0)):
+        for macro, flag in (("USE_AVCODEC", 1), ("USE_VOICECHAT", 1), ("USE_OTX_LOCAL", 1)):
             with self.subTest(macro=macro), self.assertRaisesRegex(release.ReleaseError, macro):
                 mutated = config.replace(f"{macro} {flag}", f"{macro} {1 - flag}")
                 release.require_build_config(mutated, b"r4~abc1234\n")
@@ -592,7 +592,7 @@ signal.pause()
         build.mkdir(parents=True)
         (build / "config.h").write_text(
             '#define VERSION "fixture"\n#define USE_JPG 1\n'
-            f'#define USE_AVCODEC 1\n#define USE_VOICECHAT {int(voice)}\n#define USE_OTX_LOCAL 0\n')
+            f'#define USE_AVCODEC 1\n#define USE_VOICECHAT {int(voice)}\n#define USE_OTX_LOCAL 1\n')
         for binary in ("Q2PRO-X", "q2proded", "gamex86_64.so"):
             (build / binary).touch()
         hashes = {
@@ -642,6 +642,7 @@ signal.pause()
                 setup, ninja, banner = calls
                 self.assertIn("-Dvoicechat=disabled", setup)
                 self.assertIn("-Davcodec=enabled", setup)
+                self.assertIn("-Dotx-local=enabled", setup)
                 self.assertNotRegex(str(calls), "lk-sdk|livekit|cpp_link_args|voicechat=enabled")
                 self.assertFalse(list((build / "lib").glob("*livekit*")))
                 self.assertEqual("--wrap-mode=nodownload" in setup, offline)
@@ -655,6 +656,7 @@ signal.pause()
                 self.assertEqual(compile(), build)
                 setup, ninja, banner = calls
                 self.assertIn("-Dvoicechat=enabled", setup)
+                self.assertIn("-Dotx-local=enabled", setup)
                 self.assertIn("-Dcpp_link_args=['-Wl,-rpath-link,/src/deps/lk-sdk-linux/lib']", setup)
                 for command in (setup, ninja):
                     self.assertIn("accepted-image", command)
@@ -1791,7 +1793,7 @@ class DistroOutputTests(unittest.TestCase):
 
     def test_feature_info_requires_exact_profile_and_context(self):
         good = (b"Using SDL video driver: offscreen\nGL_RENDERER: llvmpipe\n"
-                b"voice: available\nmusic_playback: available\notx_local: unavailable\n")
+                b"voice: available\nmusic_playback: available\notx_local: available\n")
         release.require_distro_features("offscreen", subprocess.CompletedProcess([], 0, good, b""))
         disabled = good.replace(b"voice: available", b"voice: unavailable")
         release.require_distro_features("offscreen", subprocess.CompletedProcess([], 0, disabled, b""), voice=False)
@@ -1800,7 +1802,7 @@ class DistroOutputTests(unittest.TestCase):
         for before, after, diagnosis in (
             (b"voice: available", b"voice: unavailable", "voice"),
             (b"music_playback: available\n", b"", "music_playback"),
-            (b"otx_local: unavailable", b"otx_local: available", "otx_local"),
+            (b"otx_local: available", b"otx_local: unavailable", "otx_local"),
             (b"GL_RENDERER: llvmpipe\n", b"", "GL_RENDERER"),
         ):
             with self.subTest(diagnosis=diagnosis), self.assertRaisesRegex(release.ReleaseError, diagnosis):
@@ -1814,7 +1816,7 @@ class DistroOutputTests(unittest.TestCase):
 
     def test_graphics_uses_container_xvfb_for_jammy_and_offscreen_fallback(self):
         x11 = (b"Using SDL video driver: x11\nGL_RENDERER: llvmpipe\n"
-               b"voice: available\nmusic_playback: available\notx_local: unavailable\n")
+               b"voice: available\nmusic_playback: available\notx_local: available\n")
         for tag in ("ubuntu:22.04", "debian:12"):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
@@ -1847,7 +1849,7 @@ class DistroOutputTests(unittest.TestCase):
     def test_offscreen_crash_cannot_fall_back_to_xvfb(self):
         image = release.Image("graphics-image", "unused")
         x11 = (b"Using SDL video driver: x11\nGL_RENDERER: llvmpipe\n"
-               b"voice: available\nmusic_playback: available\notx_local: unavailable\n")
+               b"voice: available\nmusic_playback: available\notx_local: available\n")
         for code in (137, 139, 125):
             with self.subTest(code=code):
                 results = [subprocess.CompletedProcess([], code, b"", b"EGL_NOT_INITIALIZED"),
@@ -1869,7 +1871,7 @@ class DistroOutputTests(unittest.TestCase):
 
     def test_xvfb_refuses_missing_feature_nonzero_exit_and_wrong_renderer(self):
         good = (b"Using SDL video driver: x11\nGL_RENDERER: llvmpipe\n"
-                b"voice: available\nmusic_playback: available\notx_local: unavailable\n")
+                b"voice: available\nmusic_playback: available\notx_local: available\n")
         release.require_distro_features("x11", subprocess.CompletedProcess([], 0, good, b""))
         for code, output, reason in (
             (1, good, "код 1"),

@@ -1,0 +1,20 @@
+pkgname=q2prox-bin
+_version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-1}
+if [[ ! $_version =~ ^([0-9]+(\.[0-9]+)*)-([0-9]+)$ ]]; then
+    echo "Invalid Q2PROX_PACKAGE_VERSION: $_version" >&2
+    return 1
+fi
+pkgver=${BASH_REMATCH[1]}
+pkgrel=${BASH_REMATCH[3]}
+pkgdesc='Q2PRO-X Quake II client and dedicated server for Linux'
+arch=('x86_64')
+url='https://github.com/q2trek/Q2PRO-X-Linux'
+license=('GPL-2.0-or-later')
+depends=('python' 'curl' 'libpng' 'sdl2-compat' 'openal' 'libglvnd')
+options=('!strip' '!debug' '!libtool' '!staticlibs' '!emptydirs' '!zipman' '!purge')
+source=('runtime.tar.gz' 'install.sh')
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+    bash "$srcdir/install.sh" "$srcdir/runtime" "$pkgdir"
+}

@@ -5,7 +5,7 @@ if [[ $# != 2 || ! -d $1 || -z $2 ]]; then
     echo "Usage: bash $0 RUNTIME OUT_DIR" >&2
     exit 1
 fi
-version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-1}
+version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-2}
 if [[ ! $version =~ ^1[.]6[.]2[.]3-[1-9][0-9]*$ ]]; then
     echo "Invalid package version: $version" >&2
     exit 1

@@ -8,7 +8,7 @@ fi
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 mkdir -p "$2"
 out=$(cd "$2" && pwd -P)
-version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-1}
+version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3-2}
 if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*-[0-9]+$ ]]; then
     echo "Invalid package version: $version" >&2
     exit 1
@@ -22,7 +22,7 @@ Package: q2prox
 Version: $version
 Architecture: amd64
 Maintainer: Q2PRO-X Linux contributors
-Depends: python3, libcurl4, libpng16-16, libsdl2-2.0-0, libopenal1, libgl1, libgl1-mesa-dri
+Depends: python3, libcurl4, libpng16-16, libsdl2-2.0-0, libopenal1, libgl1, libegl1, libgl1-mesa-dri
 Section: games
 Priority: optional
 Description: Q2PRO-X Quake II client and dedicated server

@@ -48,7 +48,8 @@ FFMPEG_VERSIONS = {
 }
 FFMPEG_CONFIGURE = ("--prefix=/work/build-ffmpeg --enable-shared --disable-static --disable-programs "
                     "--disable-doc --disable-autodetect --disable-avdevice --disable-avfilter")
-MEDIA_LIBRARIES = (*FFMPEG_LINK_NAMES.values(), "liblivekit.so", "liblivekit_ffi.so")
+LIVEKIT_LIBRARIES = ("liblivekit.so", "liblivekit_ffi.so")
+MEDIA_LIBRARIES = (*FFMPEG_LINK_NAMES.values(), *LIVEKIT_LIBRARIES)
 LIVEKIT_MOUNT = "/src/deps/lk-sdk-linux"
 MESON_FFMPEG = b"Message: online music: using portable FFmpeg root /ffmpeg (libavcodec major 62)"
 PALETTE_CONSUMER = "tools/q2prox_particle_family_catalog.py"
@@ -58,9 +59,10 @@ BINARIES = ("Q2PRO-X", "q2proded", "gamex86_64.so")
 MESON_OPTIONS = (
     "-Dbuildtype=release", "-Dmapgen=false", "-Dsystem-wide=false",
     "-Dx11=disabled", "-Dwayland=disabled", "-Davcodec=enabled", "-Dffmpeg-root=/ffmpeg",
-    "-Dvoicechat=enabled", "-Dotx-local=disabled",
-    f"-Dcpp_link_args=['-Wl,-rpath-link,{LIVEKIT_MOUNT}/lib']",
-    "--force-fallback-for=libjpeg", "-Dlibjpeg=enabled",
+    "-Dotx-local=disabled", "--force-fallback-for=libjpeg", "-Dlibjpeg=enabled",
+)
+VOICE_OPTIONS = (
+    "-Dvoicechat=enabled", f"-Dcpp_link_args=['-Wl,-rpath-link,{LIVEKIT_MOUNT}/lib']",
 )
 GIT_CONFIG_OVERRIDES = {
     "core.attributesFile": "/dev/null",
@@ -107,8 +109,9 @@ def options(argv=None):
                         help="собрать и выполнить проверки проекта без публикации")
     parser.add_argument("--ffmpeg-root", type=Path, required=True, metavar="PATH",
                         help=f"каталог установки FFmpeg 8.1.1, рядом нужен {FFMPEG_SOURCE}")
-    parser.add_argument("--livekit-sdk", type=Path, required=True, metavar="PATH",
-                        help="готовый Linux SDK LiveKit")
+    voice = parser.add_mutually_exclusive_group(required=True)
+    voice.add_argument("--livekit-sdk", type=Path, metavar="PATH", help="готовый Linux SDK LiveKit")
+    voice.add_argument("--without-voice", action="store_true", help="собрать без голосового чата и SDK LiveKit")
     return parser.parse_args(argv)
 
 
@@ -297,6 +300,10 @@ class MediaInputs:
     root: Path
     hashes: dict
 
+    @property
+    def voice(self):
+        return LIVEKIT in self.hashes
+
     def files(self):
         for sdk in (FFMPEG, LIVEKIT):
             for name, digest in self.hashes.get(sdk, {}).items():
@@ -323,7 +330,12 @@ def copy_checked(root, name, target, digest, *, hint=""):
 def prepare_media(repo, work, git, sha, args):
     hashes = json.loads(git.text(repo, "show", f"{sha}:{MEDIA_MANIFEST}"))
     prepared = work / "media"
-    for sdk, root in ((FFMPEG, args.ffmpeg_root), (LIVEKIT, args.livekit_sdk)):
+    roots = {FFMPEG: args.ffmpeg_root}
+    if args.without_voice:
+        hashes.pop(LIVEKIT, None)
+    else:
+        roots[LIVEKIT] = args.livekit_sdk
+    for sdk, root in roots.items():
         for name, digest in hashes[sdk].items():
             copy_checked(root, name, prepared / sdk / name, digest)
     copy_checked(args.ffmpeg_root.absolute().parent, FFMPEG_SOURCE, prepared / FFMPEG_SOURCE,
@@ -541,8 +553,10 @@ def bind(source, target, mode):
 
 
 def media_mounts(media):
-    return ("--mount", bind(media.root / FFMPEG, "/ffmpeg", "ro"),
-            "--mount", bind(media.root / LIVEKIT, LIVEKIT_MOUNT, "ro"))
+    mounts = ("--mount", bind(media.root / FFMPEG, "/ffmpeg", "ro"))
+    if media.voice:
+        mounts += ("--mount", bind(media.root / LIVEKIT, LIVEKIT_MOUNT, "ro"))
+    return mounts
 
 
 def build_container(src, image, network, *args, read_only=False, run_options=()):
@@ -551,10 +565,10 @@ def build_container(src, image, network, *args, read_only=False, run_options=())
             *run_options, "--mount", bind(src, "/src", mode), "-w", "/src", image.id, *args]
 
 
-def require_build_config(config, version_bytes):
+def require_build_config(config, version_bytes, *, voice=True):
     version = version_bytes.decode().partition("\n")[0].strip()
     lines = config.splitlines()
-    for macro, flag in (("USE_JPG", 1), ("USE_AVCODEC", 1), ("USE_VOICECHAT", 1), ("USE_OTX_LOCAL", 0)):
+    for macro, flag in (("USE_JPG", 1), ("USE_AVCODEC", 1), ("USE_VOICECHAT", int(voice)), ("USE_OTX_LOCAL", 0)):
         if f"#define {macro} {flag}" not in lines:
             raise ReleaseError(f"config.h: нет {macro} {flag}")
     if version == "r666~unknown" or f'#define VERSION "{version}"' not in lines:
@@ -568,8 +582,9 @@ def compile_tree(src, image, version, brand, log, media, *, offline=False):
     for link, name in FFMPEG_LINK_NAMES.items():
         (media.root / FFMPEG / "lib" / link).symlink_to(name)
     mounts = media_mounts(media)
+    voice_options = VOICE_OPTIONS if media.voice else ("-Dvoicechat=disabled",)
     command = build_container(src, image, network, "env", *git_env, "meson", "setup", BUILD_DIR,
-                              *MESON_OPTIONS, *wrap_options, run_options=mounts)
+                              *MESON_OPTIONS, *voice_options, *wrap_options, run_options=mounts)
     setup = run_logged(log, command, cwd=src, capture=True)
     if setup.returncode or MESON_FFMPEG not in setup.stdout.splitlines():
         raise ReleaseError("Meson: требуется FFmpeg из /ffmpeg с libavcodec major 62")
@@ -581,7 +596,7 @@ def compile_tree(src, image, version, brand, log, media, *, offline=False):
     for name in BINARIES:
         if not (build / name).is_file():
             raise ReleaseError(f"Сборка не создала {name}")
-    require_build_config((build / "config.h").read_text(encoding="utf-8"), version)
+    require_build_config((build / "config.h").read_text(encoding="utf-8"), version, voice=media.voice)
     for path, digest in media.files():
         name = path.split("/", 1)[1]
         if name.startswith("lib/"):
@@ -656,7 +671,7 @@ def glibc_version(name, returncode, output):
     return label.removeprefix("GLIBC_")
 
 
-def require_dynamic_elf(name, result):
+def require_dynamic_elf(name, result, *, voice=True):
     if result.returncode:
         raise ReleaseError(f"{name}: readelf -dW завершился с кодом {result.returncode}")
     tags = {}
@@ -669,11 +684,16 @@ def require_dynamic_elf(name, result):
     needed = set(tags.get("NEEDED", ()))
     if not needed:
         raise ReleaseError(f"{name}: readelf не подтвердил DT_NEEDED")
+    if not voice and (unexpected := needed.intersection(LIVEKIT_LIBRARIES)):
+        raise ReleaseError(f"{name}: неожиданный DT_NEEDED {', '.join(sorted(unexpected))}")
     library = Path(name).name
     expected_runpath = []
     if name == "Q2PRO-X":
         expected_runpath = ["$ORIGIN/lib"]
-        missing = {*FFMPEG_LINK_NAMES.values(), "liblivekit.so"} - needed
+        required = set(FFMPEG_LINK_NAMES.values())
+        if voice:
+            required.add("liblivekit.so")
+        missing = required - needed
         if missing:
             raise ReleaseError(f"{name}: нет DT_NEEDED {', '.join(sorted(missing))}")
     elif library in MEDIA_LIBRARIES:
@@ -690,15 +710,15 @@ def require_dynamic_elf(name, result):
         raise ReleaseError(f"{name}: неожиданный DT_RPATH или DT_RUNPATH")
 
 
-def check_glibc(game, image, log):
-    for name in GAME_ELFS:
+def check_glibc(game, image, log, *, voice=True):
+    for name in game_elfs(voice):
         command = build_container(game, image, "none", "env", "LC_ALL=C", "readelf",
                                   "-VW", name, read_only=True)
         result = run_logged(log, command, cwd=game, capture=True)
         version = glibc_version(name, result.returncode, result.stdout)
         note(log, f"{name}: максимум GLIBC_{version}")
         command[command.index("-VW")] = "-dW"
-        require_dynamic_elf(name, run_logged(log, command, cwd=game, capture=True))
+        require_dynamic_elf(name, run_logged(log, command, cwd=game, capture=True), voice=voice)
 
 
 # --- шаг 7: раскладка ---
@@ -717,7 +737,6 @@ class Game:
 
 
 GAME_BINARIES = (*BINARIES[:2], f"baseq2/q2pro-x/{BINARIES[2]}")
-GAME_ELFS = (*GAME_BINARIES, *(f"lib/{name}" for name in MEDIA_LIBRARIES))
 GAME_EXECUTABLES = (*GAME_BINARIES, "install-shortcut.sh")
 IJG_NOTICE = b"This software is based in part on the work of the Independent JPEG Group."
 WRAP_CACHE = Path("subprojects/packagecache")
@@ -727,6 +746,12 @@ MEDIA_NOTICES = (
     "ffmpeg/CREDITS", "ffmpeg/LICENSE.md", "livekit/COMPONENTS.tsv",
     "livekit/LICENSES.txt", "livekit/NOTICE", "livekit/WEBRTC-LICENSE.md",
 )
+
+
+def game_elfs(voice):
+    yield from GAME_BINARIES
+    for name in MEDIA_LIBRARIES if voice else FFMPEG_LINK_NAMES.values():
+        yield f"lib/{name}"
 
 
 def file_hash(path):
@@ -800,6 +825,8 @@ def media_game_files(attempt, build):
             yield name, build / name, digest
     yield f"third-party-sources/{FFMPEG_SOURCE}", media.root / FFMPEG_SOURCE, media.hashes[FFMPEG_SOURCE]
     for name in MEDIA_NOTICES:
+        if not media.voice and name.startswith("livekit/"):
+            continue
         path = f"tools/linux/licenses/{name}"
         pinned = attempt.git.run(attempt.repo, "show", f"{attempt.sha}:{path}", check=False)
         if pinned.returncode:
@@ -1145,7 +1172,7 @@ def bare_source_tree(attempt, source_tar, root):
 
 
 def rebuild_source(attempt, source_tar, root, image, first_build, version, log):
-    require_build_config((first_build / "config.h").read_text(encoding="utf-8"), version)
+    require_build_config((first_build / "config.h").read_text(encoding="utf-8"), version, voice=attempt.media.voice)
     shutil.rmtree(first_build)
     src = bare_source_tree(attempt, source_tar, root)
     media = MediaInputs(src.parent / "media", attempt.media.hashes)
@@ -1159,6 +1186,7 @@ def rebuild_source(attempt, source_tar, root, image, first_build, version, log):
         raise ReleaseError("Q2PRO-X: readelf -dW не подтвердил список DT_NEEDED")
     if re.search(rb"\(NEEDED\).*\[libjpeg(?:[.-]|\])", result.stdout):
         raise ReleaseError("Q2PRO-X: найден DT_NEEDED на libjpeg")
+    require_dynamic_elf("Q2PRO-X", result, voice=media.voice)
     note(log, "Офлайн-пересборка: VERSION совпадает, USE_JPG 1, libjpeg вшита")
 
 
@@ -1294,21 +1322,22 @@ def build_distro_image(context, tag, family, log):
     return Image(image_id, digest)
 
 
-def require_distro_ldd(name, result):
+def require_distro_ldd(name, result, *, voice=True):
     if result.returncode:
         raise ReleaseError(f"ldd -r {name}: код {result.returncode}")
     for diagnostic in (b"not found", b"undefined symbol", b"No such file"):
         if diagnostic in result.stdout or diagnostic in result.stderr:
             raise ReleaseError(f"ldd -r {name}: {diagnostic.decode('ascii')}")
+    expected = MEDIA_LIBRARIES if voice else FFMPEG_LINK_NAMES.values()
     resolved = set()
     for line in (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace").splitlines():
         match = re.fullmatch(r"\s*(\S+)\s+=>\s+(.+) \(0x[0-9a-fA-F]+\)\s*", line)
         if match and match[1] in MEDIA_LIBRARIES:
             library, path = match.groups()
-            if name in GAME_BINARIES[1:] or path != f"{DISTRO_GAME_DIR}/lib/{library}":
+            if library not in expected or name in GAME_BINARIES[1:] or path != f"{DISTRO_GAME_DIR}/lib/{library}":
                 raise ReleaseError(f"ldd -r {name}: {library} загружена из {path}")
             resolved.add(library)
-    if name == "Q2PRO-X" and (missing := set(MEDIA_LIBRARIES) - resolved):
+    if name == "Q2PRO-X" and (missing := set(expected) - resolved):
         raise ReleaseError(f"ldd -r {name}: {', '.join(sorted(missing))} отсутствует в дереве клиента")
 
 
@@ -1334,7 +1363,7 @@ def distro_container(game, pak0):
             "--unsetenv=LD_LIBRARY_PATH"]
 
 
-def run_distro_checks(game, image, pak0, brand, log):
+def run_distro_checks(game, image, pak0, brand, log, *, voice=True):
     pak = f"{DISTRO_GAME_DIR}/baseq2/pak0.pak"
     command = [*distro_container(game, pak0), "--unsetenv=DISPLAY", "--unsetenv=XAUTHORITY"]
 
@@ -1342,8 +1371,9 @@ def run_distro_checks(game, image, pak0, brand, log):
         print(f"Проверка: {label}", file=log, flush=True)
         return run_logged(log, [*command, "-w", cwd, image.id, *args], cwd=game, capture=True)
 
-    for name in GAME_ELFS:
-        require_distro_ldd(name, run(f"ldd -r {name}", "ldd", "-r", f"{DISTRO_GAME_DIR}/{name}"))
+    for name in game_elfs(voice):
+        result = run(f"ldd -r {name}", "ldd", "-r", f"{DISTRO_GAME_DIR}/{name}")
+        require_distro_ldd(name, result, voice=voice)
 
     result = run("Q2PRO-X --version", "./Q2PRO-X", "--version", "+set", "s_enable", "0")
     banner = rb"Q2PRO-X " + re.escape(brand.encode()) + rb", \d{4}-\d{2}-\d{2} Linux x86_64"
@@ -1372,7 +1402,7 @@ def build_distro_graphics(context, family, image, log):
     return Image(image_id, image.base_digest)
 
 
-def require_distro_features(driver, result):
+def require_distro_features(driver, result, *, voice=True):
     if result.returncode:
         raise ReleaseError(f"q2prox_feature_info ({driver}): код {result.returncode}")
     lines = result.stdout.splitlines() + result.stderr.splitlines()
@@ -1383,7 +1413,8 @@ def require_distro_features(driver, result):
         raise ReleaseError("q2prox_feature_info: нет GL_RENDERER")
     if driver == "x11" and not any(b"llvmpipe" in renderer.lower() for renderer in renderers):
         raise ReleaseError("q2prox_feature_info: Xvfb не подтвердил llvmpipe")
-    for feature, status in ((b"voice", b"available"), (b"music_playback", b"available"),
+    voice_status = b"available" if voice else b"unavailable"
+    for feature, status in ((b"voice", voice_status), (b"music_playback", b"available"),
                             (b"otx_local", b"unavailable")):
         expected = feature + b": " + status
         if [line for line in lines if line.startswith(feature + b":")] != [expected]:
@@ -1425,7 +1456,7 @@ def distro_feature_command(game, image, pak0, driver):
             "+strings", "+q2prox_feature_info", "+quit"]
 
 
-def run_distro_features(game, image, pak0, tag, log):
+def run_distro_features(game, image, pak0, tag, log, *, voice=True):
     def run(driver):
         command = distro_feature_command(game, image, pak0, driver)
         return run_logged(log, command, cwd=game, capture=True, timeout=70)
@@ -1438,7 +1469,7 @@ def run_distro_features(game, image, pak0, tag, log):
         if any(marker in diagnostic for marker in unsupported):
             driver = "x11"
             result = run(driver)
-    require_distro_features(driver, result)
+    require_distro_features(driver, result, voice=voice)
     note(log, f"{tag}: SDL {driver}, три строки q2prox_feature_info подтверждены")
 
 
@@ -1458,7 +1489,7 @@ def verify_distros(attempt, game_tar, root, build_image, log):
             require_distro_readmes(game)
             (game / "baseq2/pak0.pak").touch(exist_ok=False)
             if index == 0:
-                check_glibc(game, build_image, log)
+                check_glibc(game, build_image, log, voice=attempt.media.voice)
 
             note(log, f"{tag}: README.md и README_RU.md совпадают со словарём")
             context = directory / "image"
@@ -1468,10 +1499,10 @@ def verify_distros(attempt, game_tar, root, build_image, log):
             try:
                 note(log, f"{tag}: база {image.base_digest}, образ проверки {image.id}, "
                           f"SHA-256 архива {archive_hash}")
-                run_distro_checks(game, image, pak0, attempt.brand, log)
+                run_distro_checks(game, image, pak0, attempt.brand, log, voice=attempt.media.voice)
                 graphics = build_distro_graphics(context, family, image, log)
                 note(log, f"{tag}: графический образ {graphics.id}, SHA-256 архива {archive_hash}")
-                run_distro_features(game, graphics, pak0, tag, log)
+                run_distro_features(game, graphics, pak0, tag, log, voice=attempt.media.voice)
             except ReleaseError as error:
                 raise ReleaseError(f"{tag}: {error}") from error
             finally:

@@ -142,9 +142,10 @@ class MediaInputTests(unittest.TestCase):
 
     def test_missing_media_arguments(self):
         for mode in ([], ["--checks-only"]):
-            for supplied, missing in (([], ["--ffmpeg-root", "--livekit-sdk"]),
+            for supplied, missing in (([], ["--ffmpeg-root"]),
+                                      (["--without-voice"], ["--ffmpeg-root"]),
                                       (["--livekit-sdk", str(self.livekit)], ["--ffmpeg-root"]),
-                                      (["--ffmpeg-root", str(self.ffmpeg)], ["--livekit-sdk"])):
+                                      (["--ffmpeg-root", str(self.ffmpeg)], ["--livekit-sdk", "--without-voice"])):
                 with (self.subTest(mode=mode, missing=missing),
                       patch("sys.stderr", new_callable=io.StringIO) as stderr):
                     with self.assertRaises(SystemExit) as caught:
@@ -152,7 +153,28 @@ class MediaInputTests(unittest.TestCase):
                     self.assertEqual(caught.exception.code, 2)
                     for flag in missing:
                         self.assertIn(flag, stderr.getvalue().splitlines()[-1])
+                    self.assertIn("--livekit-sdk", stderr.getvalue())
+                    self.assertIn("--without-voice", stderr.getvalue())
                     self.assertNotIn(str(self.root), stderr.getvalue())
+
+    def test_without_voice_needs_only_verified_ffmpeg(self):
+        shutil.rmtree(self.livekit)
+        git = Mock()
+        git.text.return_value = json.dumps(self.expected)
+        for mode in ([], ["--checks-only"]):
+            argv = ["--pak0", "test.pak", "--ffmpeg-root", str(self.ffmpeg), "--without-voice", *mode]
+            with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+                release.options([*argv, "--livekit-sdk", str(self.livekit)])
+            args = release.options(argv)
+            media = release.prepare_media(self.repo, self.root / "work", git, "pinned", args)
+            self.assertFalse(media.voice)
+            self.assertFalse((media.root / "lk-sdk-linux").exists())
+            self.assertEqual(dict(media.files()), {f"ffmpeg-8.1.1/{name}": digest
+                                                   for name, digest in self.expected["ffmpeg-8.1.1"].items()})
+            self.assertEqual((media.root / self.tarball.name).read_bytes(), self.tarball.read_bytes())
+        self.tarball.write_bytes(b"changed")
+        with self.assertRaisesRegex(release.ReleaseError, "SHA-256"):
+            release.prepare_media(self.repo, self.root / "other", git, "pinned", args)
 
     def test_explicit_media_roots(self):
         first = self.prepare("first")
@@ -563,14 +585,14 @@ signal.pause()
                 mutated = config.replace(f"{macro} {flag}", f"{macro} {1 - flag}")
                 release.require_build_config(mutated, b"r4~abc1234\n")
 
-    def compile_sample(self, temp, *, meson_message=None, drop_ffi=False, offline=False):
+    def compile_sample(self, temp, *, meson_message=None, drop_ffi=False, offline=False, voice=True):
         root = Path(temp)
         src = root / "export"
         build = src / "build-portable"
         build.mkdir(parents=True)
         (build / "config.h").write_text(
             '#define VERSION "fixture"\n#define USE_JPG 1\n'
-            '#define USE_AVCODEC 1\n#define USE_VOICECHAT 1\n#define USE_OTX_LOCAL 0\n')
+            f'#define USE_AVCODEC 1\n#define USE_VOICECHAT {int(voice)}\n#define USE_OTX_LOCAL 0\n')
         for binary in ("Q2PRO-X", "q2proded", "gamex86_64.so"):
             (build / binary).touch()
         hashes = {
@@ -580,6 +602,8 @@ signal.pause()
             "lk-sdk-linux": {f"lib/{name}": hashlib.sha256(name.encode()).hexdigest()
                              for name in ("liblivekit.so", "liblivekit_ffi.so")},
         }
+        if not voice:
+            del hashes["lk-sdk-linux"]
         media = release.MediaInputs(root / "media sdk", hashes)
         for sdk, files in hashes.items():
             for name in files:
@@ -610,12 +634,28 @@ signal.pause()
                                             io.StringIO(), media, offline=offline)
         return compile, build, calls
 
+    def test_without_voice_omits_sdk_and_linker_flags_in_both_builds(self):
+        for offline in (False, True):
+            with self.subTest(offline=offline), tempfile.TemporaryDirectory() as temp:
+                compile, build, calls = self.compile_sample(temp, offline=offline, voice=False)
+                self.assertEqual(compile(), build)
+                setup, ninja, banner = calls
+                self.assertIn("-Dvoicechat=disabled", setup)
+                self.assertIn("-Davcodec=enabled", setup)
+                self.assertNotRegex(str(calls), "lk-sdk|livekit|cpp_link_args|voicechat=enabled")
+                self.assertFalse(list((build / "lib").glob("*livekit*")))
+                self.assertEqual("--wrap-mode=nodownload" in setup, offline)
+                with self.assertRaisesRegex(release.ReleaseError, "USE_VOICECHAT"):
+                    release.require_build_config((build / "config.h").read_text(), b"fixture")
+
     def test_compile_uses_verified_mounts_for_both_builds(self):
         for offline in (False, True):
             with self.subTest(offline=offline), tempfile.TemporaryDirectory() as temp:
                 compile, build, calls = self.compile_sample(temp, offline=offline)
                 self.assertEqual(compile(), build)
                 setup, ninja, banner = calls
+                self.assertIn("-Dvoicechat=enabled", setup)
+                self.assertIn("-Dcpp_link_args=['-Wl,-rpath-link,/src/deps/lk-sdk-linux/lib']", setup)
                 for command in (setup, ninja):
                     self.assertIn("accepted-image", command)
                     for sdk, target in (("ffmpeg-8.1.1", "/ffmpeg"),
@@ -815,7 +855,7 @@ class ChecksOutputTests(unittest.TestCase):
             link.symlink_to(pak)
             prefix = hashlib.sha256(palette).hexdigest()[:16]
             attempt = SimpleNamespace(src=src, pak0=release.validate_pak(link, prefix, True),
-                                      media=release.MediaInputs(work / "media", {}))
+                                      media=release.MediaInputs(work / "media", {"lk-sdk-linux": {}}))
             result = subprocess.CompletedProcess([], 0, b"0 passed, 0 failed, 0 skipped\n", b"")
             with patch.object(release, "run_logged", return_value=result) as run:
                 release.run_project_checks(attempt, release.Image("image", "digest"), io.StringIO())
@@ -1217,6 +1257,21 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(required <= set(archive.getnames()))
         shutil.rmtree(self.work / "game")
         shutil.rmtree(self.work / "out")
+
+        full = self.attempt
+        no_sdk = {key: value for key, value in hashes.items() if key != "lk-sdk-linux"}
+        self.attempt = replace(full, media=release.MediaInputs(source.parent, no_sdk))
+        game, archives = self.pack_release()
+        release.verify_archives(self.attempt, archives, game, self.version)
+        with tarfile.open(archives[0]) as archive:
+            names = set(archive.getnames())
+            self.assertTrue({name for name in required if "livekit" not in name} <= names)
+            self.assertFalse(any("livekit" in name for name in names))
+        with tarfile.open(archives[1]) as archive:
+            self.assertFalse(any("/deps/lk-sdk-linux/" in name for name in archive.getnames()))
+        shutil.rmtree(self.work / "game")
+        shutil.rmtree(self.work / "out")
+        self.attempt = full
 
         for path, replacement, diagnosis in (
             (self.build / "lib/liblivekit_ffi.so", None, r"liblivekit_ffi\.so: отсутствует"),
@@ -1714,10 +1769,34 @@ class DistroOutputTests(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, r"libavcodec\.so\.62.*отсутствует"):
             release.require_distro_ldd("Q2PRO-X", subprocess.CompletedProcess([], 0, missing, b""))
 
+    def test_without_voice_requires_exact_elf_and_ldd_dependencies(self):
+        def result(data):
+            return subprocess.CompletedProcess([], 0, data, b"")
+
+        elf = b"(RUNPATH) [$ORIGIN/lib]\n" + b"".join(
+            f"(NEEDED) [{name}]\n".encode() for name in self.libraries[:-2])
+        ldd = b"".join(line for line in self.client_ldd().splitlines(True) if b"livekit" not in line)
+        release.require_dynamic_elf("Q2PRO-X", result(elf), voice=False)
+        release.require_distro_ldd("Q2PRO-X", result(ldd), voice=False)
+        for check, good, wrong in (
+            (release.require_dynamic_elf, elf, elf.replace(b"$ORIGIN/lib", b"/home/build")),
+            (release.require_dynamic_elf, elf, elf + b"(NEEDED) [liblivekit.so]"),
+            (release.require_distro_ldd, ldd, self.client_ldd()),
+        ):
+            for invalid in (wrong, good.replace(b"libavcodec", b"missing")):
+                with self.subTest(invalid=invalid), self.assertRaises(release.ReleaseError):
+                    check("Q2PRO-X", result(invalid), voice=False)
+            with self.assertRaisesRegex(release.ReleaseError, "livekit"):
+                check("Q2PRO-X", result(good))
+
     def test_feature_info_requires_exact_profile_and_context(self):
         good = (b"Using SDL video driver: offscreen\nGL_RENDERER: llvmpipe\n"
                 b"voice: available\nmusic_playback: available\notx_local: unavailable\n")
         release.require_distro_features("offscreen", subprocess.CompletedProcess([], 0, good, b""))
+        disabled = good.replace(b"voice: available", b"voice: unavailable")
+        release.require_distro_features("offscreen", subprocess.CompletedProcess([], 0, disabled, b""), voice=False)
+        with self.assertRaisesRegex(release.ReleaseError, "voice"):
+            release.require_distro_features("offscreen", subprocess.CompletedProcess([], 0, good, b""), voice=False)
         for before, after, diagnosis in (
             (b"voice: available", b"voice: unavailable", "voice"),
             (b"music_playback: available\n", b"", "music_playback"),
@@ -1893,7 +1972,8 @@ class DistroReadmeTests(unittest.TestCase):
                 tar.add(self.game, arcname="game")
             pak = work / "pak0.pak"
             pak.touch()
-            attempt = SimpleNamespace(work=work, pak0=pak, brand="unused")
+            attempt = SimpleNamespace(work=work, pak0=pak, brand="unused",
+                                      media=release.MediaInputs(work / "media", {}))
             image_id, base_id, digest, graphics_id = ("sha256:" + digit * 64 for digit in "1234")
 
             def podman(_log, command, *, cwd, capture=False):
@@ -1930,8 +2010,11 @@ class DistroReadmeTests(unittest.TestCase):
                     else:
                         release.verify_distros(attempt, archive, "game", build, log)
                         features.assert_called_once()
+                        self.assertFalse(features.call_args.kwargs["voice"])
                         self.assertEqual(features.call_args.args[1].id, graphics_id)
                     abi.assert_called_once()
+                    self.assertFalse(abi.call_args.kwargs["voice"])
+                    self.assertFalse(checks.call_args.kwargs["voice"])
                     checks.assert_called_once()
                     self.assertEqual(checks.call_args.args[1].id, image_id)
                     commands = [call.args[1] for call in run.call_args_list]

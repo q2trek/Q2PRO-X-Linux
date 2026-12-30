@@ -5,6 +5,7 @@ import filecmp
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -29,7 +30,8 @@ HELP = f"""Usage: q2prox [--server] [game arguments]
 Put these files in DIR, then run q2prox --import DIR once:
   {HF5}
   {HF9}
-  pak0.pak and optional pak1.pak from Quake II (or in DIR/baseq2/)
+  pak0.pak from Quake II (or in DIR/baseq2/)
+  Optional alongside pak0.pak: pak1.pak for q2dm1-q2dm8 and players/ for player models
 Run q2prox to play or q2prox --server +map base1 to host."""
 
 
@@ -100,6 +102,28 @@ def unpack(source, stage):
                         shutil.copyfileobj(src, dst)
 
 
+def copy_players(stock, stage):
+    players = stock / "players"
+    if not os.path.lexists(players):
+        return
+    if stock.is_symlink() or players.is_symlink() or not players.is_dir():
+        raise ValueError(f"Expected a directory without symlinks: {players}")
+    for model in ("male", "female", "cyborg", "crakhor"):
+        folder = players / model
+        if not os.path.lexists(folder):
+            continue
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"Expected a directory without symlinks: {folder}")
+        for src in folder.iterdir():
+            if not re.fullmatch(r"[a-z0-9_][a-z0-9_.-]*\.(md2|pcx|wav)", src.name, re.ASCII | re.I):
+                continue
+            if not stat.S_ISREG(src.lstat().st_mode):
+                raise ValueError(f"Expected a regular file: {src}")
+            target = stage / "baseq2/players" / model / src.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+
+
 def import_data(source, profile):
     stock = source if (source / "pak0.pak").is_file() else source / "baseq2"
     if not (stock / "pak0.pak").is_file():
@@ -117,6 +141,7 @@ def import_data(source, profile):
             copy = stage / "baseq2" / name
             shutil.copyfile(pak, copy)
             check_pak(copy)
+        copy_players(stock, stage)
         unpack(source, stage)
 
         # Check every conflict before publishing. Link complete files only, pak0 last.
@@ -128,6 +153,8 @@ def import_data(source, profile):
             dst = profile / relative
             if dst.is_symlink() or any((profile / p).is_symlink() for p in relative.parents):
                 raise ValueError(f"Refusing a symlink in the profile: {dst}")
+            if any((profile / p).exists() and not (profile / p).is_dir() for p in relative.parents):
+                raise ValueError(f"Expected a directory in the profile: {dst.parent}")
             if not dst.exists():
                 pending.append((src, dst))
             elif not dst.is_file() or (relative != Path("alsoft.ini")

@@ -68,6 +68,63 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((self.profile / "alsoft.ini").read_bytes(), b"custom")
         self.assertEqual(config.read_bytes(), b"settings")
 
+    def test_optional_players(self):
+        self.install()
+        (self.src / "baseq2").mkdir()
+        (self.src / "pak0.pak").rename(self.src / STOCK)
+        players = self.src / "baseq2/players"
+        kept = {"male/tris.md2", "female/athena_i.pcx", "cyborg/weapon.pcx.pcx",
+                "cyborg/death1.wav", "crakhor/w_bfg.md2"}
+        for name in kept | {"alien/tris.md2", "male/autoexec.cfg", "male/sub/a.wav",
+                            "female/.hidden.pcx", "male/..\\other.md2", "male/skin.pcx.exe"}:
+            path = players / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        self.install()
+        self.install()
+        copied = self.profile / "baseq2/players"
+        self.assertEqual({p.relative_to(copied).as_posix(): p.read_bytes()
+                          for p in copied.rglob("*") if p.is_file()},
+                         {name: name.encode() for name in kept})
+
+    def test_player_conflicts_precede_install(self):
+        model = Path("players/male/tris.md2")
+        (self.src / model.parent).mkdir(parents=True)
+        (self.src / model).write_bytes(b"model")
+        dest = self.profile / "baseq2" / model
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"custom")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.install()
+        self.assertEqual(dest.read_bytes(), b"custom")
+        dest.unlink()
+        dest.parent.rmdir()
+        dest.parent.symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.install()
+        self.assertFalse((self.root / "tris.md2").exists())
+        dest.parent.unlink()
+        dest.parent.write_bytes(b"file")
+        with self.assertRaisesRegex(ValueError, "directory"):
+            self.install()
+        self.assertFalse((self.profile / STOCK).exists())
+        self.assertFalse((self.profile / HEALTH).exists())
+
+    def test_player_symlinks_and_special_files(self):
+        path = self.src
+        for part in ("players", "male", "tris.md2"):
+            path = path / part
+            path.symlink_to(self.root if part != "tris.md2" else self.src / "pak0.pak")
+            with self.assertRaisesRegex(ValueError, "symlinks|regular file"):
+                self.install()
+            path.unlink()
+            if part != "tris.md2":
+                path.mkdir()
+        os.mkfifo(path)
+        with self.assertRaisesRegex(ValueError, "symlinks|regular file"):
+            self.install()
+        self.assertFalse(self.profile.exists())
+
     def test_bad_inputs_leave_no_profile(self):
         for content in (b"bad", pak()[:-1], pak(b"other"), pak(b"../../outside")):
             (self.src / "pak0.pak").write_bytes(content)

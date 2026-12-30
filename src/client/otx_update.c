@@ -105,9 +105,14 @@ static struct {
         int release_seq, slow_ms;
         bool previews, loopback;
     } input;
-    int staging_fd, stage_fd;
+    int staging_fd, stage_fd, prepared_fd;
+    bool revoke_pending, revoke_marked;
     bool saved_bad;
     job_t pending_job;
+    char selection[65];             // belongs to the check and its candidate, including lock waits
+    char replacing_tx[96];
+    char initial_source[512];
+    bool initial_source_truncated;
     char pending_generation[96];
     bool pending_handshake_ok;
     char result_rejections[8192];
@@ -143,6 +148,32 @@ static bool up_loopback_source(const char *source)
     size_t len = sizeof(prefix) - 1;
     return !strncmp(source, prefix, len) && Q_isdigit(source[len]) &&
            source[len + strspn(source + len, "0123456789")] == '\0';
+}
+
+static bool up_previews(void)
+{
+    return !strcmp(cl_otx_update_channel->string, "1");
+}
+
+// Only this fingerprint may outlive the session-only source URL.
+static void up_selection_key(char key[65])
+{
+    otx_sha256_t sha;
+    unsigned char digest[32];
+    const char *source = cl_otx_update_source->string;
+    const char *channel = cl_otx_update_channel->string;
+    OTX_Sha256Init(&sha);
+    OTX_Sha256Update(&sha, source, strlen(source) + 1);
+    OTX_Sha256Update(&sha, channel, strlen(channel));
+    OTX_Sha256Final(&sha, digest);
+    OTX_Sha256Hex(digest, key);
+}
+
+static bool up_selected(const char *key)
+{
+    char current[65];
+    up_selection_key(current);
+    return !strcmp(key, current);
 }
 
 static int up_slow_ms(void)
@@ -849,6 +880,12 @@ static bool up_package_ok(const oj_node_t *d, bool descriptor, char *why, size_t
         Q_snprintf(why, size, "incomplete descriptor");
         return false;
     }
+#ifndef _WIN32
+    if (descriptor && (!*OJ_GetStr(d, "channel", "") || !*OJ_GetStr(d, "version", ""))) {
+        Q_snprintf(why, size, "missing release channel or version");
+        return false;
+    }
+#endif
     if (!up_id_ok(id)) {
         Q_snprintf(why, size, "invalid package id");
         return false;
@@ -956,6 +993,10 @@ static void up_test_tick(void *unused)
 static long up_http_get(const char *url, bool api, const char *etag, up_sink_t *sink, char *why, size_t size)
 {
 #ifndef _WIN32
+    if (InterlockedCompareExchange(&up.cancel, 0, 0)) {
+        Q_snprintf(why, size, "cancelled");
+        return -1;
+    }
     if (up_test_source()) {
         size_t len = strlen(up.input.source);
         if (strncmp(url, up.input.source, len) || url[len] != '/') {
@@ -1057,8 +1098,11 @@ static void up_job_check(void)
     const char *base = (up_test_source() || !strncmp(up.check_source, "https://", 8)) ?
                        up.check_source : OTX_RELEASES_API;
 #else
-    const char *base = up_test_source() || !strncmp(up.input.source, "https://", 8) ?
-                       up.input.source : OTX_RELEASES_API;
+    const char *base = *up.input.source ? up.input.source : OTX_RELEASES_API;
+    if (!up_test_source() && strncmp(base, "https://", 8)) {
+        up_result(U_CHECK_FAILED, "invalid release source");
+        return;
+    }
 #endif
     up_sink_t sink = { .max = OTX_MAX_LIST };
     long status;
@@ -1406,7 +1450,8 @@ static void up_job_download(void)
         goto failed;
     if (strcmp(OJ_GetStr(manifest, "package_id", ""), id) ||
         OJ_GetInt(manifest, "release_seq", 0) != OJ_GetInt(desc, "release_seq", -1) ||
-        strcmp(OJ_GetStr(manifest, "version", ""), OJ_GetStr(desc, "version", ""))) {
+        strcmp(OJ_GetStr(manifest, "version", ""), OJ_GetStr(desc, "version", "")) ||
+        strcmp(OJ_GetStr(manifest, "channel", ""), OJ_GetStr(desc, "channel", ""))) {
         Q_strlcpy(why, "the manifest does not match the release descriptor", sizeof(why));
         goto failed;
     }
@@ -1527,16 +1572,136 @@ static void up_release_stage(bool keep)
 {
     if (up.stage_fd < 0)
         return;
-    if (keep)
-        close(up.stage_fd);
-    else
+    if (keep) {
+        // Retain the identity of our transaction, never another client's lease.
+        if (up.prepared_fd >= 0)
+            close(up.prepared_fd);
+        up.prepared_fd = up.stage_fd;
+        int rc;
+        do {
+            rc = flock(up.prepared_fd, LOCK_UN);
+        } while (rc < 0 && errno == EINTR);
+        if (rc < 0) {
+            up_report("cannot unlock the prepared update", strerror(errno));
+            close(up.prepared_fd);
+            up.prepared_fd = -1;
+        }
+    } else {
         OTX_RemoveTreeAt(up.staging_fd, up.staged_tx, up.stage_fd);
+    }
     close(up.staging_fd);
     up.staging_fd = up.stage_fd = -1;
-    up.staged_tx[0] = 0;
 }
 
 static int up_active_seq(void);
+static bool up_recover_journal(void);
+static void up_forget_staged(void);
+static void up_cleanup_stages(void);
+
+static int up_commit_lock(int transaction, bool wait)
+{
+    int fd = openat(transaction, ".commit-lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return -1;
+    struct stat st;
+    if (fstat(fd, &st)) {
+        int err = errno;
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+    int rc;
+    do {
+        rc = flock(fd, LOCK_EX | (wait ? 0 : LOCK_NB));
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        int err = errno;
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
+}
+
+static void up_record_revocation(bool wait_for_commit)
+{
+    if (!up.revoke_marked) {
+        int lock = up_commit_lock(up.prepared_fd, wait_for_commit);
+        if (lock < 0) {
+            int err = errno;
+            struct stat st;
+            if (err == ENOENT && !fstat(up.prepared_fd, &st) && !st.st_nlink) {
+                // The activation already retired this transaction.
+                up.revoke_marked = true;
+            } else {
+                if (err != EWOULDBLOCK)
+                    up_report("cannot lock the prepared update for cancellation", strerror(err));
+                return;
+            }
+        } else {
+            int mark = openat(up.prepared_fd, "revoked", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
+            int err = errno;
+            if (mark >= 0)
+                close(mark);
+            close(lock);
+            if (mark < 0 && err != EEXIST && err != ENOENT) {
+                up_report("cannot mark the prepared update cancelled", strerror(err));
+                return;
+            }
+            up.revoke_marked = true;
+        }
+    }
+    int fd = up_root_lock();
+    if (fd < 0 && errno == EWOULDBLOCK)
+        return;
+    if (fd < 0) {
+        up_report("cannot record cancellation", strerror(errno));
+    } else {
+        if (!strcmp(up.staged_tx, up_get("staged_tx", "")) && up_recover_journal() &&
+            !strcmp(up.staged_tx, up_get("staged_tx", ""))) {
+            int staging = OTX_OpenRootDir("staging", 0);
+            if (staging >= 0) {
+                if (up_same_dir(staging, up.staged_tx, up.prepared_fd)) {
+                    up_set("staged_selection", NULL, false);
+                    up_save(0);
+                }
+                close(staging);
+            }
+        }
+        close(fd);
+    }
+    close(up.prepared_fd);
+    up.prepared_fd = -1;
+    up.revoke_pending = up.revoke_marked = false;
+}
+
+static void up_selection_changed(cvar_t *self)
+{
+    (void)self;
+    up.due_key[0] = 0;
+    up.auto_download_requested = false;
+    if (up.prepared_fd >= 0 && !up.revoke_pending) {
+        up.revoke_pending = true;
+        up_record_revocation(false);
+    }
+    if (!up.selection[0])
+        return;
+    // Invalidate even if the player switches back before the worker finishes.
+    up.selection[0] = 0;
+    up.pending_job = JOB_NONE;
+    OJ_Free(up.candidate);
+    up.candidate = NULL;
+    if (up.job != JOB_NONE)
+        InterlockedExchange(&up.cancel, 1);
+    else if (!OTX_UpdateStaged())
+        up_report("update source or channel changed", "check again");
+    UI_OTXInvalidate();
+}
 #endif
 
 static bool up_busy(void)
@@ -1602,6 +1767,18 @@ static void up_start(job_t job)
         return;
     bool was_waiting = up.pending_job != JOB_NONE;
     up.pending_job = JOB_NONE;
+    if (job == JOB_CHECK && !was_waiting) {
+        OJ_Free(up.candidate);
+        up.candidate = NULL;
+        up_selection_key(up.selection);
+    } else if (!up_selected(up.selection)) {
+        up_selection_changed(NULL);
+        return;
+    }
+    if (up.revoke_pending) {
+        up.pending_job = job;
+        return;
+    }
     int fd = up_root_lock();
     if (fd < 0) {
         if (errno == EWOULDBLOCK) {
@@ -1614,22 +1791,36 @@ static void up_start(job_t job)
         }
         return;
     }
+    int seq = up_active_seq();
+    if (seq < 0) {
+        close(fd);
+        return;
+    }
     if (job == JOB_CHECK) {
-        up.input.release_seq = up_active_seq();
-        if (up.input.release_seq < 0) {
-            close(fd);
-            return;
-        }
+        up.input.release_seq = seq;
+        bool discard = OTX_UpdateCanRestart() && !*up_get("staged_selection", "");
+        if (discard)
+            up_forget_staged();
         up_set("last_attempt", va("%lld", (long long)time(NULL)), true);
         if (!up_save(0)) {
             close(fd);
             return;
         }
+        if (discard)
+            up_cleanup_stages();
         up.input.saved = up_load_saved();
         free(up.result_descriptor);
         up.result_descriptor = NULL;
+    } else if (OTX_UpdateStaged() || seq >= OJ_GetInt(up.candidate, "release_seq", 0)) {
+        up.state = OTX_UpdateStaged() ? U_STAGED : U_UP_TO_DATE;
+        close(fd);
+        return;
     } else if (up_blocked(up.saved, OJ_GetStr(up.candidate, "package_id", ""))) {
         up_report("cannot download", "package has already failed");
+        close(fd);
+        return;
+    } else if (Q_strlcpy(up.replacing_tx, up_get("staged_tx", ""), sizeof(up.replacing_tx)) >= sizeof(up.replacing_tx)) {
+        up_report("cannot download", "prepared transaction is invalid");
         close(fd);
         return;
     } else if (!up_create_stage()) {
@@ -1641,7 +1832,7 @@ static void up_start(job_t job)
     up.input.source = strdup(cl_otx_update_source->string);
     up.input.proxy = strdup(Cvar_VariableString("cl_http_proxy"));
     up.input.agent = strdup(va("Q2PRO-X/%s (OpenTDM-X updater)", com_version->string));
-    up.input.previews = cl_otx_update_channel->integer != 0;
+    up.input.previews = up_previews();
     up.input.loopback = up_loopback_source(cl_otx_update_source->string);
     up.input.slow_ms = up_slow_ms();
     up.job = job;
@@ -2021,7 +2212,6 @@ oom:
 }
 
 #ifndef _WIN32
-static bool up_recover_journal(void);
 static bool up_journal(const char *path, const char *state, const char *tx, const char *to, const char *from);
 
 static bool up_restore_fallback(const char *to, const char *from, const char *new_journal)
@@ -2126,6 +2316,9 @@ static void up_forget_staged(void)
     up_set("staged_tx", NULL, false);
 #ifndef _WIN32
     up_set("staged_version", NULL, false);
+    up_set("staged_selection", NULL, false);
+    up_set("staged_channel", NULL, false);
+    up_set("staged_seq", NULL, false);
 #endif
 }
 
@@ -2210,6 +2403,13 @@ static oj_node_t *up_load_activation_manifest(int package, char *why, size_t siz
     return manifest;
 }
 
+static bool up_activation_allowed(int lease)
+{
+    struct stat st;
+    return up_selected(up_get("staged_selection", "")) &&
+           fstatat(lease, "revoked", &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
+}
+
 static int up_verify_activation(int package, const char *id, char *why, size_t size)
 {
     char src[40];
@@ -2219,8 +2419,14 @@ static int up_verify_activation(int package, const char *id, char *why, size_t s
     if (!manifest)
         return 0;
     int seq = 0;
-    if (strcmp(OJ_GetStr(manifest, "package_id", ""), id)) {
-        Q_snprintf(why, size, "staged manifest has a different package id");
+    if (!up_selected(up_get("staged_selection", "")) ||
+        (!up_previews() && strcmp(OJ_GetStr(manifest, "channel", ""), "release"))) {
+        Q_snprintf(why, size, "update source or channel changed, check again");
+    } else if (strcmp(OJ_GetStr(manifest, "package_id", ""), id) ||
+               strcmp(OJ_GetStr(manifest, "version", ""), up_get("staged_version", "")) ||
+               strcmp(OJ_GetStr(manifest, "channel", ""), up_get("staged_channel", "")) ||
+               OJ_GetInt(manifest, "release_seq", 0) != OJ_GetInt(up.saved, "staged_seq", -1)) {
+        Q_snprintf(why, size, "staged manifest changed, check again");
     } else if (up_package_ok(manifest, false, why, size) &&
                up_verify_tree(src, manifest, NULL, why, size) &&
                OTX_HostValidateDir(src, why, size)) {
@@ -2444,6 +2650,10 @@ static bool up_activate_staged(int *root_fd, up_startup_wait_t *wait)
     bool active = active_seq > 0 && !strcmp(c.active, id);
     bool rejected = up_blocked(up.saved, id);
     bool superseded = staged_seq > 0 && staged_seq <= active_seq;
+    if (!up_activation_allowed(lease)) {
+        Q_strlcpy(why, "update source or channel changed, check again", sizeof(why));
+        staged_seq = 0;
+    }
     if (active || rejected || !staged_seq || superseded) {
         if (!up_move_to_cleanup(staging, tx, "stage")) {
             up_report("cannot discard the prepared update", strerror(errno));
@@ -2490,6 +2700,8 @@ static bool up_activate_staged(int *root_fd, up_startup_wait_t *wait)
     if (!up_journal(journal, "moving", tx, id, c.active))
         goto release;
     OTX_UpdateTestPause();
+    if (!up_activation_allowed(lease))
+        goto revoked;
     if (!up_same_dir(lease, "package", package) || up_rename_noreplace(lease, "package", versions, id)) {
         up_report("cannot move the prepared package", strerror(errno));
         if (unlink(journal))
@@ -2497,7 +2709,19 @@ static bool up_activate_staged(int *root_fd, up_startup_wait_t *wait)
         goto release;
     }
     OTX_UpdateTestPause();
-    if (!up_write_current(id, fallback, false, why, sizeof(why))) {
+    int commit_lock = up_commit_lock(lease, true);
+    if (commit_lock < 0) {
+        up_report("cannot lock the activation commit", strerror(errno));
+        up_recover_journal();
+        goto release;
+    }
+    if (!up_activation_allowed(lease)) {
+        close(commit_lock);
+        goto revoked;
+    }
+    bool committed = up_write_current(id, fallback, false, why, sizeof(why));
+    close(commit_lock);
+    if (!committed) {
         up_report("activation failed, previous generation kept", why);
         up_recover_journal();
         goto release;
@@ -2508,6 +2732,10 @@ static bool up_activate_staged(int *root_fd, up_startup_wait_t *wait)
     up.state = U_READY;
     Q_strlcpy(up.message, version, sizeof(up.message));
     Com_Printf("OpenTDM-X updated to %s.\n", version);
+    goto release;
+revoked:
+    up_report("update source or channel changed", "check again");
+    up_recover_journal();
 release:
     if (versions >= 0)
         close(versions);
@@ -2856,10 +3084,43 @@ static void up_relaunch(void)
 #endif
 }
 
+#ifndef _WIN32
+static bool up_restart_source_changed(void)
+{
+    return OTX_UpdateStaged() &&
+        (up.initial_source_truncated || strcmp(up.initial_source, cl_otx_update_source->string));
+}
+
+static void up_restart_source_warning(void)
+{
+    Com_Printf("OpenTDM-X: %s.\n", otx_ustr(OTX_RussianUI(),
+               "start with the same source to install the prepared update",
+               "для установки подготовленного обновления запусти игру с тем же источником"));
+    UI_OTXInvalidate();
+}
+#endif
+
 void OTX_UpdateRestart(void)
 {
-    if (!OTX_UpdateStaged())
+#ifndef _WIN32
+    int fd = up_root_lock();
+    if (fd < 0) {
+        up_report("cannot check the prepared update before restarting", strerror(errno));
+        UI_OTXInvalidate();
         return;
+    }
+    close(fd);
+#endif
+    if (!OTX_UpdateCanRestart()) {
+        UI_OTXInvalidate();
+        return;
+    }
+#ifndef _WIN32
+    if (up_restart_source_changed()) {
+        up_restart_source_warning();
+        return;
+    }
+#endif
     up.restart_requested = true;
     if (OTX_SessionOwnedProcessRunning())
         OTX_SessionStop();
@@ -2881,6 +3142,15 @@ static bool up_interval(time_t now, char *key, size_t size, int *minutes_left)
     return OTX_ScheduleInterval(&s, &lt, key, size, minutes_left);
 }
 
+static bool up_checked_or_deferred(const char *key, time_t now)
+{
+#ifndef _WIN32
+    if (!up_selected(up_get("last_selection", "")))
+        return false;
+#endif
+    return now < (time_t)atoll(up_get("backoff_until", "0")) || !strcmp(up_get("last_due_key", ""), key);
+}
+
 static void up_schedule(void)
 {
     static unsigned last;
@@ -2891,9 +3161,7 @@ static void up_schedule(void)
     if (now_ms - last < 15000 || !otx.root[0] || up_busy() || cl_otx_update_mode->integer != 1)
         return;
     last = now_ms;
-    if (now < (time_t)atoll(up_get("backoff_until", "0")))
-        return;
-    if (!up_interval(now, key, sizeof(key), &left) || !strcmp(up_get("last_due_key", ""), key))
+    if (!up_interval(now, key, sizeof(key), &left) || up_checked_or_deferred(key, now))
         return;
     if (strcmp(up.due_key, key)) {
         // first time eligible in this interval: bounded jitter, never a burst
@@ -2924,6 +3192,8 @@ static void up_finish(void)
     up.thread = NULL;
 #else
     int fd = -1, lock_error = 0;
+    if (!up_selected(up.selection))
+        up_selection_changed(NULL);
     if (!InterlockedCompareExchange(&up.cancel, 0, 0) &&
         (job == JOB_CHECK || up.result_state == U_STAGED)) {
         fd = up_root_lock();
@@ -2933,8 +3203,16 @@ static void up_finish(void)
             lock_error = errno;
     }
     int slow_ms = up.input.slow_ms;
+    int checked_seq = up.input.release_seq;
     pthread_join(up.thread, NULL);
     up_free_input();
+    if (!up.selection[0]) {
+        up.job = JOB_NONE;
+        up_release_stage(false);
+        up_report("update source or channel changed", "check again");
+        UI_OTXInvalidate();
+        return;
+    }
     if (InterlockedCompareExchange(&up.cancel, 0, 0))
         up_result(U_CANCELLED, "cancelled");
 #endif
@@ -2964,6 +3242,11 @@ static void up_finish(void)
         if (lock_error)
             up_report("cannot lock the bot directory", strerror(lock_error));
         if (fd >= 0) {
+            if (strcmp(up.selection, up_get("last_selection", ""))) {
+                up_set("last_selection", up.selection, false);
+                up_set("last_due_key", NULL, false);
+                up_set("fail_count", "0", true);
+            }
 #endif
         if (up.state == U_CHECK_FAILED) {
             int fails = atoi(up_get("fail_count", "0")) + 1;
@@ -2980,6 +3263,8 @@ static void up_finish(void)
 #ifndef _WIN32
             if (up.state != U_CANCELLED)
                 up_save(0);
+            if (up.state == U_AVAILABLE && up_active_seq() != checked_seq)
+                up_report("installed generation changed", "check again");
             close(fd);
         }
 #endif
@@ -3036,6 +3321,8 @@ static void up_finish(void)
                     up_report("cannot publish the download", "package has already failed");
                 } else if (OTX_UpdateStaged()) {
                     Com_Printf("OpenTDM-X: update %s was already prepared.\n", up_get("staged_version", "?"));
+                } else if (*up_get("staged_package", "") && strcmp(up.replacing_tx, up_get("staged_tx", ""))) {
+                    up_report("cannot prepare the update", "another update was prepared; check again");
                 } else if (seq >= OJ_GetInt(up.candidate, "release_seq", 0)) {
                     up.state = U_UP_TO_DATE;
                 } else {
@@ -3051,6 +3338,9 @@ static void up_finish(void)
                     up_set("staged_package", id, false);
                     up_set("staged_tx", up.staged_tx, false);
                     up_set("staged_version", OJ_GetStr(up.candidate, "version", ""), false);
+                    up_set("staged_selection", up.selection, false);
+                    up_set("staged_channel", OJ_GetStr(up.candidate, "channel", ""), false);
+                    up_set("staged_seq", va("%d", OJ_GetInt(up.candidate, "release_seq", 0)), true);
                     keep = up_save(slow_ms);
                     if (!keep) {
                         OJ_Free(up.saved);
@@ -3085,6 +3375,8 @@ void OTX_UpdateFrame(void)
 #ifdef _WIN32
     if (up_busy() && InterlockedCompareExchange(&up.done, 0, 0))
 #else
+    if (up.revoke_pending)
+        up_record_revocation(false);
     if (up.pending_generation[0])
         up_retry_handshake();
     if (up.job != JOB_NONE && up_worker_done())
@@ -3101,6 +3393,23 @@ void OTX_UpdateFrame(void)
     }
     if (up.restart_requested && !OTX_SessionOwnedProcessRunning() && !up_busy()) {
         up.restart_requested = false;
+#ifndef _WIN32
+        int fd = up_root_lock();
+        if (fd < 0) {
+            up_report("cannot check the prepared update before restarting", strerror(errno));
+            UI_OTXInvalidate();
+            return;
+        }
+        close(fd);
+        if (!OTX_UpdateCanRestart()) {
+            UI_OTXInvalidate();
+            return;
+        }
+        if (up_restart_source_changed()) {
+            up_restart_source_warning();
+            return;
+        }
+#endif
         up_relaunch();
     }
     up_schedule();
@@ -3176,9 +3485,25 @@ float OTX_UpdateProgress(void)
         Q_clipf((float)((double)up.progress / (double)up.total), 0, 1) : -1;
 }
 
+bool OTX_UpdateCanRestart(void)
+{
+#ifndef _WIN32
+    const char *selection = up_get("staged_selection", "");
+    bool own_revoked = *up.staged_tx && !strcmp(up.staged_tx, up_get("staged_tx", "")) &&
+        (up.revoke_pending || !*selection);
+    return *up_get("staged_package", "") && (own_revoked || up_selected(selection));
+#else
+    return *up_get("staged_package", "") != 0;
+#endif
+}
+
 bool OTX_UpdateStaged(void)
 {
-    return *up_get("staged_package", "") != 0;
+#ifndef _WIN32
+    if (up.revoke_pending || !up_selected(up_get("staged_selection", "")))
+        return false;
+#endif
+    return OTX_UpdateCanRestart();
 }
 
 bool OTX_UpdateBusy(void)
@@ -3197,6 +3522,13 @@ void OTX_UpdateStateText(char *out, size_t size)
     }
 #endif
     if (OTX_UpdateStaged() && !up_busy() && up.state != U_ACTIVATING) {
+#ifndef _WIN32
+        if (up_restart_source_changed()) {
+            Q_strlcpy(out, otx_ustr(ru, "start with the same source to install the prepared update",
+                                   "для установки обновления запусти игру с тем же источником"), size);
+            return;
+        }
+#endif
         Q_snprintf(out, size, ru ? "обновление %s подготовлено; нужен перезапуск Q2PRO-X" :
                    "update %s is ready; restart Q2PRO-X to install", up_get("staged_version", "?"));
         return;
@@ -3273,8 +3605,7 @@ void OTX_UpdateNextCheckText(char *out, size_t size)
     }
     // first eligible minute in the next 8 days that is not already checked
     for (t = (now / 900 + 1) * 900; t < now + 8 * 86400; t += 900) {
-        if (up_interval(t, key, sizeof(key), &left) && strcmp(up_get("last_due_key", ""), key) &&
-            t >= (time_t)atoll(up_get("backoff_until", "0"))) {
+        if (up_interval(t, key, sizeof(key), &left) && !up_checked_or_deferred(key, t)) {
             struct tm lt = *localtime(&t);
             if (t <= now + 60)
                 Q_strlcpy(out, otx_ustr(ru, "soon", "скоро"), size);
@@ -3458,7 +3789,10 @@ void OTX_UpdateRegisterCvars(void)
 void OTX_UpdateInit(void)
 {
     memset(&up, 0, sizeof(up));
+    up.initial_source_truncated = Q_strlcpy(up.initial_source, cl_otx_update_source->string,
+                                            sizeof(up.initial_source)) >= sizeof(up.initial_source);
     cl_otx_update_auto_download->changed = up_auto_download_changed;
+    cl_otx_update_source->changed = cl_otx_update_channel->changed = up_selection_changed;
 #endif
     Cmd_AddCommand("otx_update_check", OTX_UpdateCheck_f);
     Cmd_AddCommand("otx_update_download", OTX_UpdateDownload_f);
@@ -3480,7 +3814,7 @@ void OTX_UpdateInit(void)
         up_release();
     }
 #else
-    up.staging_fd = up.stage_fd = -1;
+    up.staging_fd = up.stage_fd = up.prepared_fd = -1;
 #if defined(__linux__) && USE_OTX_LOCAL
     Cmd_AddCommand("otx_update_test_restart", OTX_UpdateTestRestart_f);
 #endif
@@ -3507,7 +3841,7 @@ void OTX_UpdateInit(void)
         if (OTX_RootPath(path, sizeof(path), temps[i]) && unlink(path) && errno != ENOENT)
             up_report("cannot remove a temporary state file", strerror(errno));
     }
-    while (OTX_UpdateStaged() && !up_activate_staged(&fd, &wait)) {
+    while (*up_get("staged_package", "") && !up_activate_staged(&fd, &wait)) {
         close(fd);
         fd = -1;
         if (!up_startup_wait(&wait, "the activation transaction lock"))
@@ -3557,6 +3891,11 @@ void OTX_UpdateShutdown(void)
 #endif
     }
 #ifndef _WIN32
+    cl_otx_update_source->changed = cl_otx_update_channel->changed = NULL;
+    if (up.revoke_pending)
+        up_record_revocation(true);
+    if (up.prepared_fd >= 0)
+        close(up.prepared_fd);
     unsigned start = Sys_Milliseconds();
     while (up.pending_generation[0] && up_retry_handshake() == OTX_HANDSHAKE_BUSY) {
         unsigned elapsed = Sys_Milliseconds() - start;

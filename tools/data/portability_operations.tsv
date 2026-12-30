@@ -587,6 +587,7 @@ write	src/client/otx_session.c	session_trim_old	openat	dir, "console.txt", O_RDO
 write	src/client/otx_session.c	session_worker	CreateFileW	wname, GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, 0	1
 write	src/client/otx_update.c	OTX_LockRoot	open	path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW	1
 write	src/client/otx_update.c	OTX_OpenRootDir	open	otx.root, O_RDONLY | O_DIRECTORY | O_CLOEXEC	1
+write	src/client/otx_update.c	up_commit_lock	openat	transaction, ".commit-lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW	1
 write	src/client/otx_update.c	up_finish	fopen	path, "wb"	1
 write	src/client/otx_update.c	up_hold_tree	CreateFileA	child, access, OPEN_EXISTING, flags	2
 write	src/client/otx_update.c	up_job_download	fdopen	fd, "wb"	1
@@ -594,6 +595,7 @@ write	src/client/otx_update.c	up_job_download	fopen	part, "wb"	1
 write	src/client/otx_update.c	up_job_download	openat	up.stage_fd, "archive.zip.part", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW	1
 write	src/client/otx_update.c	up_load_activation_manifest	fdopen	fd, "rb"	1
 write	src/client/otx_update.c	up_load_activation_manifest	openat	package, "manifest.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC	1
+write	src/client/otx_update.c	up_record_revocation	openat	up.prepared_fd, "revoked", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY	1
 write	src/client/otx_update.c	up_retire_generation_at	openat	dir, "manifest.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
 write	src/client/otx_update.c	up_sweep_cleanup	openat	fd, "manifest.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1
 write	src/client/otx_update.c	up_verify_activation	openat	parent, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK	1

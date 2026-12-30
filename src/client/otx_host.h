@@ -189,6 +189,7 @@ void UI_OTXUpdateDialogInit(void);
 void OTX_UpdateNextCheckText(char *out, size_t size);
 bool OTX_UpdateAvailable(void);
 bool OTX_UpdateStaged(void);
+bool OTX_UpdateCanRestart(void);
 bool OTX_UpdateBusy(void);       // a check or download is waiting or running
 #ifdef _WIN32
 bool OTX_UpdateHandshakeResult(const char *id, bool ok, const char *reason);   // first session of a new generation

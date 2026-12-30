@@ -1496,10 +1496,16 @@ static void build_updates(otx_page_t *p)
     if (row) { Q_strlcpy(row->label_en, "update_download", sizeof(row->label_en)); if (!OTX_UpdateAvailable()) row->it->flags |= QMF_GRAYED; }
     row = add_action(p, "Cancel", "Отменить", "Stops the running check or download.", "Останавливает проверку или загрузку.", act_host, 0);
     if (row) { Q_strlcpy(row->label_en, "update_cancel", sizeof(row->label_en)); if (!OTX_UpdateBusy()) row->it->flags |= QMF_GRAYED; }
+#ifdef _WIN32
     row = add_action(p, "Restart to install", "Перезапустить и установить",
                      "Stops your local bot game, restarts Q2PRO-X and installs the prepared version. Your settings stay.",
                      "Останавливает свою игру с ботами, перезапускает Q2PRO-X и ставит подготовленную версию. Настройки сохранятся.", act_host, 0);
-    if (row) { Q_strlcpy(row->label_en, "update_restart", sizeof(row->label_en)); if (!OTX_UpdateStaged()) row->it->flags |= QMF_GRAYED; }
+#else
+    row = add_action(p, "Restart Q2PRO-X", "Перезапустить Q2PRO-X",
+                     "Stops your local game. A cancelled update will not be installed.",
+                     "Останавливает локальную игру. Отменённое обновление устанавливаться не будет.", act_host, 0);
+#endif
+    if (row) { Q_strlcpy(row->label_en, "update_restart", sizeof(row->label_en)); if (!OTX_UpdateCanRestart()) row->it->flags |= QMF_GRAYED; }
     add_section(p, "Schedule", "Расписание");
     add_host_cvar_spin(p, "cl_otx_update_mode", "Check for updates", "Проверять обновления",
                        "Manually only, or automatically once in each chosen interval inside the time window.",
@@ -1774,7 +1780,7 @@ static void page_draw(menuFrameWork_t *m)
             otx_row_t *row = &p->rows[r];
             bool off = (!strcmp(row->label_en, "update_download") && !OTX_UpdateAvailable()) ||
                        (!strcmp(row->label_en, "update_cancel") && !OTX_UpdateBusy()) ||
-                       (!strcmp(row->label_en, "update_restart") && !OTX_UpdateStaged());
+                       (!strcmp(row->label_en, "update_restart") && !OTX_UpdateCanRestart());
             if (row->it->type == MTYPE_ACTION && row->it->activate == act_host)
                 row->it->flags = off ? row->it->flags | QMF_GRAYED : row->it->flags & ~QMF_GRAYED;
         }

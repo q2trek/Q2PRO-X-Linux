@@ -2604,6 +2604,18 @@ static void CL_Precache_f(void)
         return;
     }
 
+#if defined(__linux__) && USE_OTX_LOCAL
+    // Rotation and votes can select another package map. Check it before
+    // ordinary downloads, and only for the connected local bot server.
+    if (OTX_SessionState() == OTXS_RUNNING &&
+        OTX_SessionOwnsAddress(NET_AdrToString(&cls.netchan.remote_address))) {
+        int map = OTX_MapIndex(cl.mapname);
+        char why[256];
+        if (map >= 0 && !OTX_MapEnsureClient(map, why, sizeof(why)))
+            Com_Error(ERR_DROP, "OpenTDM-X: %s", why);
+    }
+#endif
+
     precache_spawncount = Q_atoi(Cmd_Argv(1));
 
     CL_ResetPrecacheCheck();

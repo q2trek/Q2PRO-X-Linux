@@ -25,12 +25,18 @@ size; everything comes from the active package generation.
 
 #ifdef _WIN32
 #include <windows.h>
+#define OTX_PACKAGE_PATH_MAX MAX_OSPATH
 #else
 #include "otx_archive.h"
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/file.h>
 #include <unistd.h>
+
+// Native reads append a manifest path to the generation directory. The
+// combined name can exceed the engine limit even when both parts fit.
+#define OTX_PACKAGE_PATH_MAX PATH_MAX
 #endif
 
 extern cvar_t *sys_basedir, *sys_homedir;
@@ -1215,7 +1221,7 @@ void OTX_ReloadUserPresets(void)
 
 static void otx_load_presets(void)
 {
-    char path[MAX_OSPATH], err[128];
+    char path[OTX_PACKAGE_PATH_MAX], err[128];
     const oj_node_t *files = OJ_Get(otx.manifest, "files");
     otx_free_presets();
     for (int k = 0; k < OJ_Len(files); k++) {
@@ -1842,7 +1848,7 @@ static const oj_node_t *otx_manifest_file(const char *rel)
 
 static bool otx_package_file_ok(const char *rel)
 {
-    char path[MAX_OSPATH];
+    char path[OTX_PACKAGE_PATH_MAX];
     const oj_node_t *f = otx_manifest_file(rel);
     int64_t sz;
     return f && Q_snprintf(path, sizeof(path), "%s/%s", otx.dir, rel) < sizeof(path) &&
@@ -1895,7 +1901,7 @@ static void otx_load_maps(void)
 #ifndef _WIN32
 static bool otx_session_package_map(const char *id, const oj_node_t *bsp)
 {
-    char path[MAX_OSPATH], hash[65];
+    char path[OTX_PACKAGE_PATH_MAX], hash[65];
     const char *rel = OJ_GetStr(bsp, "path", ""), *why;
     if (!otx_package_file_ok(rel) || Q_snprintf(path, sizeof(path), "%s/%s", otx.dir, rel) >= sizeof(path))
         return false;
@@ -2042,7 +2048,7 @@ static const char *otx_copy_map(const char *src, const char *tmp)
 static bool otx_install_map(const otx_map_t *map, const oj_node_t *bsp, const char *rel,
                             const char *want, char *why, size_t size)
 {
-    char src[MAX_OSPATH], dst[MAX_OSPATH], tmp[MAX_OSPATH], dir[MAX_OSPATH], hex[65];
+    char src[OTX_PACKAGE_PATH_MAX], dst[MAX_OSPATH], tmp[MAX_OSPATH], dir[MAX_OSPATH], hex[65];
     const char *base = sys_homedir && sys_homedir->string[0] ? sys_homedir->string : sys_basedir->string;
     const char *game = OJ_GetStr(OJ_Get(otx.manifest, "runtime"), "game", "");
     if (Q_snprintf(src, sizeof(src), "%s/%s", otx.dir, OJ_GetStr(bsp, "path", "")) >= sizeof(src) ||

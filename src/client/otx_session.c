@@ -932,7 +932,9 @@ static int session_spawn(const char *map, int maxclients, const char *snapshot, 
     Q_snprintf(port, sizeof(port), "%d", ss.port);
     Q_snprintf(clients, sizeof(clients), "%d", maxclients);
     const char *argv[] = {
-        exe, "+set", "dedicated", "1", "+set", "basedir", cwd, "+set", "libdir", cwd,
+        // addchdir_np starts the server in this generation's server directory.
+        // Keep its data lookups short even for a deeply nested user profile.
+        exe, "+set", "dedicated", "1", "+set", "basedir", ".", "+set", "libdir", ".",
         "+set", "homedir", ss.home, "+set", "game", OJ_GetStr(rt, "game", ""),
         "+set", "sys_forcegamelib", module,  // the normal search requires X_OK on the module
         "+set", "net_ip", "127.0.0.1", "+set", "net_enable_ipv6", "0",

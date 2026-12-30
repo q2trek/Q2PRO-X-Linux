@@ -27,6 +27,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if defined(__linux__) && USE_CLIENT && USE_VOICECHAT
 #include "../client/voicechat_lk.h"
 #endif
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+#include "client/q2prox_modcfg.h"
+#endif
 #include "system/system.h"
 #include "tty.h"
 
@@ -189,6 +192,86 @@ int Sys_GetLogicalProcessorCount(void)
 static char **restart_argv;
 static bool restart_for_update;
 
+#define RESTART_DENY "Q2PROX_RESTART_DENY"
+static const char *const restart_names[] = {
+    "vc_enable", "vc_autojoin", "vc_mic_enable", "vc_ptt_mode", "cl_otx_update_channel"
+};
+static char restart_deny[q_countof(restart_names) + 1];
+// A preset can deny a permission temporarily. Keep the value read from the
+// global profile for saves only. It must never open the mic before the preset.
+static char restart_baseline[q_countof(restart_names)][MAX_STRING_CHARS];
+static bool startup_complete;
+
+bool Sys_StartupComplete(void)
+{
+    return startup_complete;
+}
+
+static bool Sys_TemporaryLimit(size_t i)
+{
+    return restart_deny[i] == 't' || restart_deny[i] == 'X';
+}
+
+// Never pass settings or command text through the environment, only denials.
+static bool Sys_SaveRestartLimits(void)
+{
+    const char *mode = Cvar_VariableString("vc_ptt_mode");
+    char limits[] = {
+        Cvar_VariableInteger("vc_enable") ? '0' : '1',
+        Cvar_VariableInteger("vc_autojoin") ? '0' : '1',
+        Cvar_VariableInteger("vc_mic_enable") ? '0' : '1',
+        !strcmp(mode, "0") ? '0' : !strcmp(mode, "1") ? '1' : 'x',
+        !strcmp(Cvar_VariableString("cl_otx_update_channel"), "1") ? '0' : '1',
+        0
+    };
+    // t and X enforce the same restrictions as 1 and x respectively,
+    // but belong to a preset. Never weaken a player's own restriction.
+    for (size_t i = 0; i < q_countof(restart_names); i++) {
+        if (limits[i] != '0' && (Sys_TemporaryLimit(i) ||
+            (restart_deny[i] == '0' && Q2PROX_ModCfg_CvarWriteValue(restart_names[i], NULL))))
+            limits[i] = limits[i] == 'x' ? 'X' : 't';
+    }
+    return setenv(RESTART_DENY, limits, 1) == 0;
+}
+
+// An accepted player edit can lift only its own restriction.
+void Sys_AllowRestartCvar(const char *name, const char *value)
+{
+    for (size_t i = 0; i < q_countof(restart_names); i++) {
+        if (Q_stricmp(name, restart_names[i]))
+            continue;
+        if (!strcmp(restart_names[i], "vc_ptt_mode"))
+            restart_deny[i] = !strcmp(value, "0") ? '0' : !strcmp(value, "1") ? '1' : 'x';
+        else
+            restart_deny[i] = !strcmp(value, "1") ? '0' : '1';
+        return;
+    }
+}
+
+const char *Sys_RestartCvarValue(const char *name, const char *value)
+{
+    for (size_t i = 0; i < q_countof(restart_names); i++) {
+        if (restart_deny[i] == '0' || Q_stricmp(name, restart_names[i]))
+            continue;
+        if (Sys_TemporaryLimit(i) && q2prox_load_scope == Q2PROX_LOAD_BASE)
+            Q_strlcpy(restart_baseline[i], value, sizeof(restart_baseline[i]));
+        if (strcmp(restart_names[i], "vc_ptt_mode"))
+            return "0";
+        if (strcmp(value, "0") && strcmp(value, "1"))
+            return value;  // never turn an invalid mode into permission
+        return restart_deny[i] == 'x' || restart_deny[i] == 'X' ? "invalid" : "1";
+    }
+    return value;
+}
+
+const char *Sys_RestartCvarBaseline(const char *name, const char *value)
+{
+    for (size_t i = 0; i < q_countof(restart_names); i++)
+        if (Sys_TemporaryLimit(i) && restart_baseline[i][0] && !Q_stricmp(name, restart_names[i]))
+            return restart_baseline[i];
+    return value;
+}
+
 void Sys_SetUpdateRestart(bool restart)
 {
     restart_for_update = restart;
@@ -196,6 +279,15 @@ void Sys_SetUpdateRestart(bool restart)
 
 static void Sys_SaveRestartArgs(int argc, char **argv)
 {
+    const char *limits = getenv(RESTART_DENY);
+    memset(restart_deny, '0', sizeof(restart_deny) - 1);
+    if (limits) {
+        if (strlen(limits) != sizeof(restart_deny) - 1 || strspn(limits, "01xtX") != strlen(limits))
+            Sys_Error("Invalid update restart restrictions");
+        memcpy(restart_deny, limits, sizeof(restart_deny));
+        if (unsetenv(RESTART_DENY))
+            Sys_Error("Cannot clear update restart restrictions: %s", strerror(errno));
+    }
     restart_argv = calloc((size_t)argc + 1, sizeof(*restart_argv));
     if (!restart_argv)
         Sys_Error("Could not save restart arguments: out of memory");
@@ -233,6 +325,10 @@ void Sys_Quit(void)
 #endif
 #if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
     if (restart_for_update) {
+        if (!Sys_SaveRestartLimits()) {
+            fprintf(stderr, "Cannot restart Q2PRO-X: cannot preserve player restrictions: %s\n", strerror(errno));
+            Sys_Exit(EXIT_FAILURE);
+        }
         fflush(NULL);
         execv("/proc/self/exe", restart_argv);
         fprintf(stderr, "Cannot restart Q2PRO-X: %s\n", strerror(errno));
@@ -700,6 +796,9 @@ int main(int argc, char **argv)
     Sys_SaveRestartArgs(argc, argv);
 #endif
     Qcommon_Init(argc, argv);
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    startup_complete = true;
+#endif
 
     while (!terminate) {
         if (flush_logs) {

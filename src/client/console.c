@@ -2248,8 +2248,8 @@ static void Con_ActionInternal(void)
                 break;
             }
         }
-        Cbuf_AddText(&cmd_buffer, cmd + backslash);
-        Cbuf_AddText(&cmd_buffer, "\n");
+        Cbuf_AddTextFrom(&cmd_buffer, cmd + backslash, Cmd_InputOrigin());
+        Cbuf_AddTextFrom(&cmd_buffer, "\n", Cmd_InputOrigin());
         typed_command = backslash || cls.state != ca_active ||
             (con_auto_chat->integer != CHAT_DEFAULT && con_auto_chat->integer != CHAT_TEAM);
     }

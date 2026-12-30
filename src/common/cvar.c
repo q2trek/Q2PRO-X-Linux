@@ -31,6 +31,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if USE_CLIENT
 #include "client/q2prox_feature.h"
 #endif
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+#include "system/system.h"
+#endif
 
 cvar_t  *cvar_vars;
 static unsigned cvar_registry_generation;
@@ -346,6 +349,9 @@ static void get_engine_cvar(cvar_t *var, const char *var_value, int flags)
                 ((flags & CVAR_INFOMASK) && !validate_info_cvar(var->string)) ||
                 (var->flags & CVAR_WEAK)) {
                 // restricted cvars are reset back to default value
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+                var_value = Sys_RestartCvarValue(var->name, var_value);
+#endif
                 change_string_value(var, var_value, FROM_CODE);
             } else {
                 // normal cvars are just flagged as modified by user
@@ -437,7 +443,11 @@ cvar_t *Cvar_Get(const char *var_name, const char *var_value, int flags)
     var = Cvar_Malloc(sizeof(*var) + length);
     var->name = (char *)(var + 1);
     memcpy(var->name, var_name, length);
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    var->string = Z_CvarCopyString(Sys_RestartCvarValue(var_name, var_value));
+#else
     var->string = Z_CvarCopyString(var_value);
+#endif
     var->latched_string = NULL;
     var->default_string = Z_CvarCopyString(var_value);
     parse_string_value(var);
@@ -699,6 +709,14 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
     if (!value) {
         value = "";
     }
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    // Default console authority also covers automatically replayed commands.
+    bool player = Sys_StartupComplete() && (from == FROM_MENU ||
+        (from == FROM_CONSOLE && !Cmd_FromRemote() &&
+         (Cmd_CurrentOrigin() == CMD_ORIGIN_INPUT || Cmd_CurrentOrigin() == CMD_ORIGIN_INPUT_CFG)));
+    if (!player)
+        value = Sys_RestartCvarValue(var->name, value);
+#endif
 
     if (q2px_session_only_rejects_(var->name, from))
         return;
@@ -845,6 +863,12 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
     /* Accepted: the author of a command-text cvar is known now (HF1; the
      * player's value is kept as the export baseline, round 4). */
     cvar_note_command_text_before_(var->name, var, from);
+
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    // An explicit no-op can confirm a restriction supplied by a preset.
+    if (player)
+        Sys_AllowRestartCvar(var->name, value);
+#endif
 
     if (unchanged) {
         set_back_cvar(var);
@@ -1402,6 +1426,9 @@ void Cvar_WriteQ2proxVariables(qhandle_t f, int scope_mask)
             if (Q2PROX_ModCfg_CvarWriteValue(var->name, &baseline))
                 s = baseline;
         }
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+        s = Sys_RestartCvarBaseline(var->name, s);
+#endif
 
         /* Skip empty dynamic prefix cvars — see comment above. */
         if ((!s || !s[0]) &&

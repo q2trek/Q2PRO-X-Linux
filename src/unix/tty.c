@@ -364,8 +364,8 @@ static void tty_parse_input(const char *text)
                     s++;
                 }
                 Sys_Printf("]%s\n", s);
-                Cbuf_AddText(&cmd_buffer, s);
-                Cbuf_AddText(&cmd_buffer, "\n");
+                Cbuf_AddTextFrom(&cmd_buffer, s, Cmd_InputOrigin());
+                Cbuf_AddTextFrom(&cmd_buffer, "\n", Cmd_InputOrigin());
             } else {
                 tty_write("]\n", 2);
             }
@@ -637,7 +637,7 @@ void Sys_RunConsole(void)
     text[ret] = 0;
 
     if (!tty_enabled) {
-        Cbuf_AddText(&cmd_buffer, text);
+        Cbuf_AddTextFrom(&cmd_buffer, text, Cmd_InputOrigin());
         return;
     }
 

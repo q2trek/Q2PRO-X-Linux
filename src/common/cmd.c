@@ -23,6 +23,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/error.h"
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+#include "system/system.h"
+#endif
 #include "common/files.h"
 #include "common/prompt.h"
 #include "common/q2prox_session_only.h"
@@ -118,7 +121,7 @@ execute.  Insertion pushes at the front, appending pushes at the back, and
 */
 static bool cmd_origin_is_config_(cmd_origin_t o)
 {
-    return o == CMD_ORIGIN_CONFIG || o == CMD_ORIGIN_REMOTE;
+    return o == CMD_ORIGIN_CONFIG || o == CMD_ORIGIN_REMOTE || o == CMD_ORIGIN_INPUT_CFG;
 }
 
 /* Merging never widens authority: config beats local, remote beats config. */
@@ -130,7 +133,7 @@ static cmd_origin_t cmd_origin_stricter_(cmd_origin_t a, cmd_origin_t b)
         return CMD_ORIGIN_REMOTE;
     if (cmd_origin_is_config_(a) || cmd_origin_is_config_(b))
         return CMD_ORIGIN_CONFIG;
-    return a;
+    return a == CMD_ORIGIN_INPUT ? b : a;
 }
 
 static cmd_origin_t cmd_front_origin_(const cmdbuf_t *buf)
@@ -228,6 +231,15 @@ bool Cmd_FromConfigOrRemote(void)
 cmd_origin_t Cmd_CurrentOrigin(void)
 {
     return cmd_executing_origin_(cmd_current);
+}
+
+cmd_origin_t Cmd_InputOrigin(void)
+{
+#if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
+    if (Sys_StartupComplete())
+        return CMD_ORIGIN_INPUT;
+#endif
+    return CMD_ORIGIN_CONSOLE;
 }
 
 bool Cmd_FromRemote(void)
@@ -330,13 +342,14 @@ void Cbuf_InsertText(cmdbuf_t *buf, const char *text)
 Cbuf_Execute
 ============
 */
-/* Q2PRO-X 1.6 Final HF1: between executions a buffer never keeps a remote
+/* Q2PRO-X 1.6 Final HF1: between executions a buffer never keeps a remote or input
  * latch.  `cmd_current` stays pointing at the last buffer, and code running
  * later in the frame (menus, the sound update) must not inherit a server's
  * authority from it.  The next line latches its own origin from its span. */
-static void cbuf_drop_remote_latch_(cmdbuf_t *buf)
+static void cbuf_drop_origin_latch_(cmdbuf_t *buf)
 {
-    if (buf->current_origin == CMD_ORIGIN_REMOTE)
+    if (buf->current_origin == CMD_ORIGIN_REMOTE || buf->current_origin == CMD_ORIGIN_INPUT ||
+        buf->current_origin == CMD_ORIGIN_INPUT_CFG)
         buf->current_origin = CMD_ORIGIN_CONSOLE;
 }
 
@@ -388,7 +401,7 @@ void Cbuf_Execute(cmdbuf_t *buf)
         if (buf->waitCount > 0) {
             // skip out while text still remains in buffer, leaving it
             // for next frame (counter is decremented externally now)
-            cbuf_drop_remote_latch_(buf);
+            cbuf_drop_origin_latch_(buf);
             return;
         }
 
@@ -450,7 +463,7 @@ void Cbuf_Execute(cmdbuf_t *buf)
         buf->span_count = 0;
         Q2PROX_SessionOnly_FlushRejected();
     }
-    cbuf_drop_remote_latch_(buf);
+    cbuf_drop_origin_latch_(buf);
 }
 
 /*
@@ -2279,6 +2292,9 @@ static void Cmd_Exec_f(void)
      * HF1: the file runs as CONFIG, or as REMOTE when a server's text (also a
      * stored alias, trigger or binding of a server) asked for it. */
     cmd_exec_file_origin_ = Cmd_FromRemote() ? CMD_ORIGIN_REMOTE : CMD_ORIGIN_CONFIG;
+    if (cmd_exec_file_origin_ != CMD_ORIGIN_REMOTE &&
+        (Cmd_CurrentOrigin() == CMD_ORIGIN_INPUT || Cmd_CurrentOrigin() == CMD_ORIGIN_INPUT_CFG))
+        cmd_exec_file_origin_ = CMD_ORIGIN_INPUT_CFG;
     ret = Cmd_ExecuteFileInto(Q2PROX_ModCfg_ExecTargetBuffer(), buffer, 0);
 
     // try with .cfg extension

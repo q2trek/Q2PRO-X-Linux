@@ -42,6 +42,8 @@ typedef enum {
     CMD_ORIGIN_MENU,        // menu action
     CMD_ORIGIN_CONFIG,      // any file lineage: cfg, nested exec, alias in it
     CMD_ORIGIN_REMOTE,      // server stufftext / rcon
+    CMD_ORIGIN_INPUT,       // newly submitted local input after startup
+    CMD_ORIGIN_INPUT_CFG,   // file explicitly executed by that input
 } cmd_origin_t;
 
 /* Nesting depth of provenance spans.  Deep enough for cfg -> exec -> alias ->
@@ -70,6 +72,7 @@ bool Cmd_FromConfig(void);
  * origins; the command line, the local console and the menu stay allowed. */
 bool Cmd_FromConfigOrRemote(void);
 cmd_origin_t Cmd_CurrentOrigin(void);
+cmd_origin_t Cmd_InputOrigin(void);
 /* Q2PRO-X 1.6 Final HF1 (Fable review round 2): text that a game server or
  * RCON supplied keeps CMD_ORIGIN_REMOTE also when it runs later - an alias,
  * a message trigger or a key binding it defined, a command-text cvar it set

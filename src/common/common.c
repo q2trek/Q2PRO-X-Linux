@@ -664,8 +664,8 @@ void Com_AbortFunc(void (*func)(void *), void *arg)
 =============
 Com_Quit
 
-Both client and server can use this, and it will
-do the appropriate things. This function never returns.
+Both client and server can use this. A deferred quit must return
+to the updater so it can cancel the pending restart.
 =============
 */
 void Com_Quit(const char *reason, error_type_t type)

@@ -92,6 +92,10 @@ void    Sys_Quit(void);
 
 #if defined(__linux__) && USE_CLIENT && USE_OTX_LOCAL
 void    Sys_SetUpdateRestart(bool restart);
+bool    Sys_StartupComplete(void);
+const char *Sys_RestartCvarValue(const char *name, const char *value);
+const char *Sys_RestartCvarBaseline(const char *name, const char *value);
+void    Sys_AllowRestartCvar(const char *name, const char *value);
 #endif
 
 void    Sys_ListFiles_r(listfiles_t *list, const char *path, int depth);

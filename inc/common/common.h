@@ -119,7 +119,9 @@ void        Com_SetLastError(const char *msg);
 q_cold
 const char  *Com_GetLastError(void);
 
+#if !defined(__linux__) || !USE_CLIENT || !USE_OTX_LOCAL
 q_noreturn
+#endif
 void        Com_Quit(const char *reason, error_type_t type);
 
 void        Com_SetColor(color_index_t color);

@@ -1612,7 +1612,7 @@ static void dispatch_key(unsigned key, unsigned ui_key, unsigned physical, bool 
 // with ups.
 //
         /* HF1: a server's binding runs with the server's authority. */
-        const cmd_origin_t key_origin = keybinding_remote[key] ? CMD_ORIGIN_REMOTE : CMD_ORIGIN_CONSOLE;
+        const cmd_origin_t key_origin = keybinding_remote[key] ? CMD_ORIGIN_REMOTE : Cmd_InputOrigin();
         if (!down) {
             kb = keybindings[key];
             if (kb && kb[0] == '+') {

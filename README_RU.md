@@ -2,11 +2,7 @@
 
 [Скачать 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2) · [Первый запуск](tools/linux/public/README_RU.md) · [Сборка из исходников (EN)](docs/porting/LINUX.md) · [English](README.md)
 
-Неофициальный порт [Q2PRO-X от ly](https://github.com/Quake-Journey/Q2PRO-X-Source)
-включает клиент Quake II и выделенный сервер. Для игры нужны
-`pak0.pak` из вашей копии Quake II и два архива с ресурсами Q2PRO-X.
-Для карт с `q2dm1` по `q2dm8` понадобится также `pak1.pak` из классической
-версии игры в Steam.
+Неофициальный порт [Q2PRO-X от ly](https://github.com/Quake-Journey/Q2PRO-X-Source).
 
 <details>
 <summary>Windows x64 (оригинал)</summary>

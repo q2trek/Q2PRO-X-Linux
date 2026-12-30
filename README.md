@@ -1,14 +1,17 @@
 # Q2PRO-X for Linux x86-64
 
-This is an unofficial Linux port of [Q2PRO-X 1.6.2 HF3 by ly](https://github.com/Quake-Journey/Q2PRO-X-Source).
+[Download 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.1) · [First launch](tools/linux/public/README.md) · [Русский](README_RU.md)
 
-Start with the [Linux build and launch guide](docs/porting/LINUX.md).
-You can compile the client and dedicated server with system libraries.
-To play, you also need the client resources and `pak0.pak` from your own copy of Quake II.
+This unofficial port of [ly’s Q2PRO-X](https://github.com/Quake-Journey/Q2PRO-X-Source)
+includes the Quake II client and dedicated server. To play, you’ll need
+`pak0.pak` from your own copy of Quake II and two Q2PRO-X resource packs.
 
-[Русский](README_RU.md) · [Portable .tar.gz guide](tools/linux/README.md) (includes LiveKit voice chat and FFmpeg music)
+The packages include FFmpeg music playback. LiveKit voice chat and local bots
+are disabled. You can [build the client and server with system libraries](docs/porting/LINUX.md).
+For voice chat, build the client with the LiveKit SDK.
 
----
+<details>
+<summary>Windows x64 (upstream)</summary>
 
 ## Upstream Windows x64 documentation
 
@@ -77,3 +80,5 @@ The Windows distribution fetches the pinned HDR codec dependency and places q2pr
     python tools/build_hdr_codecs.py --cache .hdr-codecs-cache --out build-win64/q2prox-hdr-codecs.dll --mingw C:/msys64/mingw64
 
 The distribution uses the verified dependency asset. Third-party notices ship with it.
+
+</details>

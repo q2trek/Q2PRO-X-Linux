@@ -1,9 +1,11 @@
 # Q2PRO-X 1.6.2 HF3 on Linux x86-64
 
-Run the commands from the root of the `linux` checkout. Sections 1 and 2
-cover a native build for your machine. Section 3 describes the separate
-portable build used for release checks. See
-[Distribution formats](DISTRIBUTION.md) for packaging options.
+To play a downloaded build, follow the [installation guide](../../tools/linux/public/README.md)
+([по-русски](../../tools/linux/public/README_RU.md)).
+
+For a native build, run sections 1 and 2 from the root of the Linux
+source archive or checkout. Maintainers need a full clone for section 3
+and [packaging](DISTRIBUTION.md).
 
 This fork also fixes shared engine code for item timers in DM2 demos,
 seeking in MVD recordings with legacy OpenTDM weapon data, restoring
@@ -65,47 +67,35 @@ Additional checks outside the release suite include the following.
 
 ## 2. Prepare a playable directory
 
-The build produces binaries. The menus, presets and artwork come from
-the source tree and two upstream resource packs listed in
-[DEPENDENCIES.json](../../DEPENDENCIES.json). Use a fresh writable folder
-so you keep existing settings intact. The following Bash example uses
-`curl`, `sha256sum` and `unzip`. Set `pakdir` to your own Quake II data directory.
+Put your Quake II PAKs and both original ZIPs in `~/q2prox-import/`
+as shown in the [first launch guide](../../tools/linux/public/README.md#first-launch).
+The launcher checks the ZIPs against the SHA-256 values in
+[DEPENDENCIES.json](../../DEPENDENCIES.json). It imports resources into
+the same profile as the public packages. Back up an existing profile first.
+
+Run this Bash block to assemble the binaries, presets and menus in a new
+folder. Keep the path it prints.
 
 ```bash
 (
   set -eu
-  pakdir=/path/to/QuakeII/baseq2
   game=$(mktemp -d "$HOME/q2prox.XXXXXXXX")
   echo "Game directory: $game"
-  url=https://github.com/Quake-Journey/Q2PRO-X-Source/releases/download
-  curl -fL "$url/resources-1.6-hf5/q2prox-1.6-hf5-runtime-resources.zip" -o "$game/hf5.zip"
-  curl -fL "$url/resources-1.6-hf9/q2prox-1.6-hf9-menu-weather-and-hdr.zip" -o "$game/hf9.zip"
-  (
-    cd "$game"
-    sha256sum -c <<'SUMS'
-fb363457349cfe10e411213564f7e154ec4e0564df3f58c511089ab5b62dbce3  hf5.zip
-9803ed2ad60d002d12265b875b15ed7d739c4e1414fac86929a60bd139016994  hf9.zip
-SUMS
-    unzip -q hf5.zip 'baseq2/*' third_party/runtime/alsoft.ini
-    mv third_party/runtime/alsoft.ini .
-    unzip -qo hf9.zip 'baseq2/zzzz-q2pro-x-menu-weather.pak'
-  )
   cp -R baseq2 "$game/"
   client="$game/baseq2/q2pro-x"
   cp src/client/ui/q2pro-x.menu{,.ru,2} src/client/ui/q2pro-x-mp.menu2 \
     src/client/ui/q2pro.modhelp build-linux/gamex86_64.so "$client/"
   install -Dm644 assets/avfx_surface_coverings/manifest.json \
     "$client/avfx/surface_materials/coverings_manifest.json"
-  cp build-linux/Q2PRO-X build-linux/q2proded "$game/"
-  cp "$pakdir/pak0.pak" "$game/baseq2/"
+  cp build-linux/Q2PRO-X build-linux/q2proded tools/linux/public/q2prox "$game/"
+  "$game/q2prox" --import "$HOME/q2prox-import"
 )
 ```
 
-For maps `q2dm1` through `q2dm8`, also copy `pak1.pak` into the new
-`baseq2/` directory. Run `./Q2PRO-X` from the printed game directory.
-The [portable archive guide](../../tools/linux/README.md) also covers
-settings and troubleshooting. Its bundled libraries and voice chat are
-specific to the portable profile. The Windows updater is unavailable on Linux.
+From the printed directory, run `./q2prox` to play or
+`./q2prox --server +map base1` to start the dedicated server.
+The [troubleshooting guide](../../tools/linux/README.md#if-the-game-fails-to-start)
+also covers core dumps. Linux has no Windows client updater.
 
 ## 3. Portable builds for maintainers
 
@@ -123,13 +113,10 @@ the libjpeg-turbo wrap. Unless both resource ZIPs are cached under their
 original names in `.deps-cache/`, `gh` also needs read access to upstream
 releases. The script fetches and verifies the resources itself.
 
-Both modes require `--pak0`, `--ffmpeg-root` and `--livekit-sdk`. Use your
-own stock `pak0.pak` (including `maps/base1.bsp` for packaging). The
-portable build enables FFmpeg and LiveKit and disables local bots.
-[media-inputs.json](../../tools/linux/media-inputs.json) pins the SHA-256
-of each required SDK file. The recipes below describe the build paths.
-Even with matching versions, rebuilding the SDKs can yield different hashes
-and the script will reject those files.
+Supply a stock Quake II `pak0.pak` with `maps/base1.bsp` and a matching
+FFmpeg build. [media-inputs.json](../../tools/linux/media-inputs.json)
+pins the SHA-256 of each SDK file. The script rejects mismatches even
+if the versions agree. Both builds disable local bots.
 
 - **FFmpeg 8.1.1.** Keep the unmodified [source archive](https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz)
   beside the SDK directory. The [download helper](../../tools/linux/ffmpeg/build.sh)
@@ -139,29 +126,34 @@ and the script will reject those files.
   `/src`. From `/work`, run `/src/tools/linux/ffmpeg/build.sh build /work`.
   This embeds the required prefix `/work/build-ffmpeg` and leaves
   `build-ffmpeg/` next to `ffmpeg-8.1.1.tar.xz` on the host.
-- **LiveKit.** The [SDK script](../../tools/linux/livekit/build.sh) lists
+- **LiveKit (optional, local tests only).** The [SDK script](../../tools/linux/livekit/build.sh) lists
   Debian build dependencies with `packages`. As a regular user, run it
   with `fetch CACHE`, then `build CACHE WORK` using the same cache and
   an empty workspace. It applies the project patch and installs to
   `deps/lk-sdk-linux/` in the checkout. That destination must be absent
   before the SDK build.
 
-With the pinned inputs in place, run this from the checkout on the host.
+To prepare a build for public packaging, run this from the checkout.
 
 ```sh
-python3 -B tools/linux/release.py --checks-only \
+python3 -B tools/linux/release.py --without-voice \
   --pak0 /path/to/QuakeII/baseq2/pak0.pak \
-  --ffmpeg-root "$HOME/media/build-ffmpeg" \
-  --livekit-sdk "$PWD/deps/lk-sdk-linux"
+  --ffmpeg-root "$HOME/media/build-ffmpeg"
 ```
 
-`--checks-only` compiles the portable binaries, runs the project checks
-with your PAK mounted read-only and leaves a log. Remove `--checks-only`
-to also package the game, verify both archives, rebuild the client offline
-using the archived prebuilt SDKs, and test the game package in six
-distribution containers. Neither mode uploads anything.
+For local voice chat tests, replace `--without-voice` with
+`--livekit-sdk "$PWD/deps/lk-sdk-linux"`. Public staging rejects
+voice-enabled builds.
 
-A successful full run writes the game archive and `SHA256SUMS` to
-`dist/linux-release/candidate/`. Keep `dist/linux-release/private/` local.
-It contains the rebuild archive with prebuilt SDKs, its checksum and
-the release log. Do not distribute that directory.
+Both modes compile the game and run the project checks with your PAK
+mounted read-only. Add `--checks-only` to stop there and keep the log.
+Otherwise the script verifies the two local archives, rebuilds the client
+offline with the archived SDKs and tests the game archive in six Linux
+containers. It uploads nothing.
+
+**Keep all of `dist/` local.** Even the archive in
+`dist/linux-release/candidate/` contains the upstream resource packs.
+See the [local test guide](../../tools/linux/README.md) to use it.
+The `private/` directory holds a rebuild archive, checksum and log.
+For distribution, [stage a separate runtime](DISTRIBUTION.md#stage-the-public-runtime)
+from the verified candidate built without voice chat.

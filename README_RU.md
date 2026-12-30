@@ -1,14 +1,18 @@
 # Q2PRO-X для Linux x86-64
 
-Это неофициальный порт [Q2PRO-X 1.6.2 HF3](https://github.com/Quake-Journey/Q2PRO-X-Source) на Linux. Автор оригинального клиента — **ly**.
+[Скачать 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.1) · [Первый запуск](tools/linux/public/README_RU.md) · [English](README.md)
 
-Начните с [инструкции по сборке и запуску на Linux](docs/porting/LINUX.md) на английском.
-Клиент и выделенный сервер можно собрать с системными библиотеками.
-Для игры понадобятся ресурсы клиента и `pak0.pak` из вашей копии Quake II.
+Это неофициальный порт [Q2PRO-X от ly](https://github.com/Quake-Journey/Q2PRO-X-Source)
+для Linux. В сборку входят клиент Quake II и выделенный сервер. Для игры нужны
+`pak0.pak` из вашей копии Quake II и два архива с ресурсами Q2PRO-X.
 
-[English](README.md) · [Инструкция для переносимой сборки .tar.gz](tools/linux/README_RU.md) (с голосовым чатом LiveKit и музыкой через FFmpeg)
+Клиент воспроизводит музыку через FFmpeg. В готовых сборках отключены
+голосовой чат LiveKit и локальные боты. Клиент и сервер можно
+[собрать с системными библиотеками](docs/porting/LINUX.md) (инструкция на английском).
+Для голосового чата соберите клиент с LiveKit SDK.
 
----
+<details>
+<summary>Windows x64 (оригинал)</summary>
 
 ## Документация оригинального клиента для Windows x64
 
@@ -43,3 +47,5 @@ powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 -SkipFetch
 
 Проверки исходников: `python tools\run_checks.py`.
 Сторонние компоненты и лицензии — [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+
+</details>

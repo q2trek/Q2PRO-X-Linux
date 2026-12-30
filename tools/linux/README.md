@@ -1,4 +1,11 @@
-# Q2PRO-X for Linux — portable `.tar.gz`
+# Q2PRO-X for Linux (local test archive)
+
+Use this guide for the full `.tar.gz` built by `tools/linux/release.py`.
+It includes the upstream resource packs. Keep this archive local.
+
+If your package or archive has a `q2prox` launcher, follow the
+[public installation guide](https://github.com/q2trek/Q2PRO-X-Linux/blob/linux/tools/linux/public/README.md)
+to import your data and start the game.
 
 ## System libraries
 
@@ -29,87 +36,77 @@ sudo pacman -Syu --needed libpng sdl2-compat openal
 
 ## Quake II files
 
-Before extraction, verify the archive beside its `SHA256SUMS` file with
-`sha256sum -c SHA256SUMS` from that directory.
-
-Extract the archive to a folder you can write to. Copy `pak0.pak` from your
-own copy of Quake II into the `baseq2` folder next to `Q2PRO-X`. For maps
-`q2dm1`–`q2dm8`, copy `pak1.pak` there as well.
+Run `sha256sum -c SHA256SUMS` in the folder containing the archive and
+its checksum file. If the check passes, extract the archive to a new
+writable folder. Copy `pak0.pak` from your own Quake II installation into
+`baseq2/` next to `Q2PRO-X`. Add `pak1.pak` for maps `q2dm1` through `q2dm8`.
 
 ## Launch and shortcut
 
-Open a terminal in the extracted folder and launch the game:
+Start the game from a terminal in the extracted folder.
 
 ```sh
 ./Q2PRO-X
 ```
 
-To launch from another folder, use the full path, for example
-`~/Games/q2prox/Q2PRO-X`. The game switches to its own folder automatically.
+From another folder, use the full path, for example
+`~/Games/q2prox/Q2PRO-X`. The game switches to its own folder.
 
-To add Q2PRO-X to the Games section of your applications menu, run this as
-a regular user, without sudo:
+To add Q2PRO-X to Games in the applications menu, run the installer
+as a regular user without sudo.
 
 ```sh
 ./install-shortcut.sh
 ```
 
-The full path to the game folder must be valid UTF-8 and contain no `=`,
-`%`, or control characters (including newlines). If installation is refused,
-rename or move the folder. Whenever the path changes, run the command again
-from the game folder. To remove the shortcut regardless of the path, run
-`./install-shortcut.sh --remove`.
-Both commands leave an existing `Q2PRO-X.desktop` without the installer marker unchanged.
+The full path must be valid UTF-8 without `=`, `%` or control characters
+(including newlines). If the installer refuses the path, rename or move
+the folder. Run the installer again whenever the path changes.
+To remove the shortcut from any game location, run
+`./install-shortcut.sh --remove`. Both commands preserve an existing
+`Q2PRO-X.desktop` without the installer marker.
 
-## Updating the portable build
+## Updating the local build
 
 Back up your settings and unpack the new archive into a fresh folder.
-Copy only your own Quake II PAKs (such as `pak0.pak` and `pak1.pak`) from
-the old game’s `baseq2/` to the new one, even if you keep settings separately.
-Leave any PAKs already in your separate profile’s `baseq2/` there.
-
-Copy your personal config files if you kept them in the game folder.
-For a separate profile, pass its existing absolute path to `+set homedir`
-as shown below. A relative path would point inside the new game folder.
-
-Do not copy old `.so` files or the old `lib/` folder. If you use the shortcut,
-run `./install-shortcut.sh` from the new game folder.
+From the old `baseq2/`, copy only your own Quake II PAKs to the new
+`baseq2/`, even if you keep settings separately. If your config files are
+in the game folder, copy them too. Leave any PAKs in a separate profile
+in place. Keep the new executables, `.so` files and `lib/` intact. If you use the shortcut, run
+`./install-shortcut.sh` from the new game folder.
 
 ## Settings
 
-By default, the game keeps its settings in the game folder. To store settings
-(config files), demos, screenshots, the console log, and downloaded files in
-a separate folder, substitute its absolute path in this example.
+The game stores settings, demos, screenshots, the console log and
+downloads in its own folder by default. To use a separate profile,
+pass its absolute path on every launch.
 
 ```sh
 ./Q2PRO-X +set homedir "$HOME/Games/my-settings"
 ```
 
-The shortcut created by `install-shortcut.sh` does not save `+set homedir`.
-To use a separate profile, include that argument on the command line
-each time you start the game.
+The shortcut from `install-shortcut.sh` omits `+set homedir`. Use the
+command line for a separate profile. Relative paths in `+set homedir` and
+`+set basedir` start in the game folder, even when you launch elsewhere.
+After an upgrade a relative path points inside the new folder.
 
-The OpenAL settings file `alsoft.ini` goes in the settings folder itself.
-`sv writeip` saves `listip.cfg` under the active game directory (`baseq2` or
-the mod), alongside the `q2pro-x/` directory used for the SP debug log.
-With an empty `homedir`, these files go under `basedir`. Relative paths in
-`+set homedir` and `+set basedir` are resolved from the game folder, even when
-you launch from another folder. You can also use an absolute path.
+OpenAL reads `alsoft.ini` in the profile root. In the active game directory
+(`baseq2` or the mod), `sv writeip` saves `listip.cfg` and the single-player
+debug log goes in `q2pro-x/`. With an empty `homedir`, these paths start
+at `basedir`.
 
 ## If the game fails to start
 
-If clicking the shortcut does nothing, run `./Q2PRO-X` from a terminal in
-the game folder. If a library required at startup, such as SDL2, is missing,
-the system loader prints an error in the terminal before the game starts.
-In this case, no error dialog appears. The game can start without OpenAL and
-try the SDL audio driver instead.
+If the shortcut does nothing, run `./Q2PRO-X` in a terminal in the game
+folder. A missing startup library such as SDL2 causes the loader to print
+an error there before the game can show a dialog. Without OpenAL, the
+game may try SDL audio instead.
 
-If the game reaches the fatal error handler (`Sys_Error`), it writes the
-message to standard error (stderr). When launched from the applications
-menu, the game may also show an error dialog. This depends on the SDL version
-and the value of `SDL_VIDEODRIVER`. In scripts, add `+set sys_exitonerror 1`
-to the game's command line to make it exit without a dialog. The help text
-for `sys_exitonerror` says “(Windows)”. The setting works on Linux as well.
+The game's fatal error handler (`Sys_Error`) writes to standard error
+(stderr). When started from the applications menu, the game may also
+show a dialog depending on SDL and `SDL_VIDEODRIVER`. In scripts, add
+`+set sys_exitonerror 1` to exit without a dialog. This works on Linux
+despite the “(Windows)” label in the help text.
 
 ## Game crashes (CRASH)
 
@@ -223,8 +220,8 @@ the file locally and send only the text.
 
 ## Differences from Windows
 
-The release is checked with software OpenGL using EGL offscreen or Xvfb
-inside a container.
+The release checks run software OpenGL through EGL offscreen or Xvfb
+in a container.
 
 - Graphics use system OpenGL. Internal HDR rendering and ordinary screenshots
   work. HDR display output, HDR, JPEG XL and JPEG XR captures, and Windows
@@ -234,14 +231,15 @@ inside a container.
 - Local mods require Linux game libraries (`.so`). The 32-bit DLL bridge
   and the Windows OpenAL bridge are unavailable. OpenAL uses the system
   library, and you can choose the audio device from the menu.
-- Voice chat, microphone selection, online music search, and playback are
-  available. Remote OpenTDM-X bot management is available. Local bots and
-  their update menu are hidden.
-- See the [LiveKit notices](licenses/livekit/NOTICE) and [FFmpeg build
-  details](licenses/ffmpeg/BUILD.txt). The archive includes the FFmpeg
-  source in `third-party-sources/ffmpeg-8.1.1.tar.xz`.
-- Client updates are hidden on Linux. OpenTDM-X package updates are separate
-  and available when local bots are enabled; demo information updates are separate too.
+- The client searches PROMODJ for music and plays it through FFmpeg. See
+  `licenses/ffmpeg/BUILD.txt` and `third-party-sources/ffmpeg-8.1.1.tar.xz`.
+  Only local builds made with `--livekit-sdk` include voice chat, microphone
+  selection and the notices in `licenses/livekit/NOTICE`.
+- You can manage OpenTDM-X bots on a remote server. The game hides local
+  bots and their update menu.
+- Linux hides client updates. OpenTDM-X package updates require local
+  bots. Demo information updates run separately.
+
 - Font menus offer the classic font and the built-in font for each surface.
   Saved Windows and TTF/OTF options use the built-in font. The game selects
   Russian based on the system locale. To enable Russian manually, enter

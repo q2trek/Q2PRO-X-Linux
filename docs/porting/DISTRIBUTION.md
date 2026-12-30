@@ -1,15 +1,21 @@
-# Linux distribution
+# Packaging Q2PRO-X for Linux x86-64
 
-Use a full Git clone for development and the portable build pipeline. A
-source snapshot lets packagers build without Git history. Players need the
-portable runtime or a tested package, plus their own Quake II data.
+For installation and data import, see the player guides in
+[English](../../tools/linux/public/README.md) and
+[Russian](../../tools/linux/public/README_RU.md).
+
+Build from one clean, full Git clone. The tag `v1.6.2-hf3-linux.1`, source
+archive and binaries must identify the same commit. Native packages use
+`1.6.2.3-1` for 1.6.2, hotfix 3, Linux revision 1. Bump the revision in
+the tag, filenames and packages together for a rebuild.
 
 ## Export a source snapshot
 
-Run this Bash block from the root of a clean, full clone with Git supporting
-`archive --add-file`. It pins one commit and uses its Git attributes, including
-the line endings of factory presets. It stops if the tree already supplies
-`VERSION` or `COMMIT`. Review those files before changing the recipe.
+Run this from the checkout root with Bash and Git supporting
+`archive --add-file`. It preserves the factory presets’ line endings and
+adds the engine version, full commit ID and a dated list of changes
+since upstream HF3. The export stops if the tree already contains any
+of these three files.
 
 ```bash
 (
@@ -22,88 +28,104 @@ the line endings of factory presets. It stops if the tree already supplies
   test ! -s "$(git rev-parse --git-path info/attributes)"
   test ! -s "$(git rev-parse --git-path info/grafts)"
   sha=$(git rev-parse --verify 'HEAD^{commit}')
-  existing=$(git ls-tree --name-only "$sha" -- VERSION COMMIT)
+  base=6a092cfa23564ec7fe992f41552bf107c73f1940
+  git merge-base --is-ancestor "$base" "$sha"
+  existing=$(git ls-tree --name-only "$sha" -- VERSION COMMIT CHANGES-linux-port.txt)
   test -z "$existing"
   count=$(git rev-list --count "$sha")
   version="r${count}~${sha:0:7}"
-  name="q2prox-$version"
+  name=q2prox-1.6.2-hf3-linux.1-source
   out=$(mktemp -d "$HOME/q2prox-source.XXXXXXXX")
   printf '%s\n' "$version" > "$out/VERSION"
   printf '%s\n' "$sha" > "$out/COMMIT"
+  git log --reverse --date=short --format='%ad %h %s' --name-status \
+    "$base..$sha" > "$out/CHANGES-linux-port.txt"
   git -c core.attributesFile=/dev/null archive --format=tar.gz \
     --prefix="$name/" --add-file="$out/VERSION" --add-file="$out/COMMIT" \
-    --output="$out/$name.tar.gz" "$sha"
+    --add-file="$out/CHANGES-linux-port.txt" --output="$out/$name.tar.gz" "$sha"
   cd "$out"
-  rm VERSION COMMIT
+  rm VERSION COMMIT CHANGES-linux-port.txt
   sha256sum "$name.tar.gz" > SHA256SUMS
   sha256sum -c SHA256SUMS
   printf 'Source export in %s\n' "$out"
 )
 ```
 
-Only the archive and its checksum list belong in this new directory.
-The archive contains the committed files, the version used by
-[`release.py`](../../tools/linux/release.py) and the full commit ID.
-It omits the checkout's Git database, caches, downloaded SDKs and game PAKs.
-Unpack outside any checkout and compare `python3 version.py` and `cat COMMIT`
-with the intended revision. Build and test that exact export in a clean
-environment using [Linux build instructions, section 1](LINUX.md).
+Extract the verified archive outside any checkout. Compare `cat COMMIT` and `python3 version.py`
+with the intended commit and engine version, then [build and test](LINUX.md#1-build-with-system-libraries)
+the extracted source. It omits Git history, caches, downloaded SDKs and
+game PAKs. A portable rebuild also needs the inputs in [section 3](LINUX.md#3-portable-builds-for-maintainers).
 
-## Portable runtime and user data
+## Stage the public runtime
 
-[Section 3](LINUX.md#3-portable-builds-for-maintainers) checks a portable
-build. Omit `--checks-only` for local packaging and distribution tests.
-Inspect the runtime archive and checksums under `dist/linux-release/candidate/`.
-Keep the rest of `dist/` local. Work directories and `private/` can contain
-logs, machine paths and a separate `-src.tar.gz` with prebuilt dependencies.
-Review the source materials for each binary separately. The snapshot above
-does not include everything needed to reproduce the portable build offline.
+Run [the portable build](LINUX.md#3-portable-builds-for-maintainers) with
+`--without-voice` and omit `--checks-only`. **Never publish files from
+`dist/`.** The local candidate contains upstream resources. The private
+archive includes prebuilt SDKs, and the work folders can contain logs and
+local paths.
 
-For a read-only installation, verify the runtime checksum and unpack into a
-fresh directory before making it read-only. Keep the bundled libraries and
-`baseq2/` layout together. Set the example paths below and create a fresh
-profile once as the user who will play. If the profile exists, stop and
-reuse it without copying over its files.
+Use the same checkout and keep `HEAD` unchanged. The command
+`python3 tools/linux/public/stage.py FULL_DIR EMPTY_NEW_DIR` takes the
+extracted game directory and creates a new directory outside it. The
+destination must not exist. You need `readelf` from binutils. Staging
+rejects a mismatched build or a client linked to LiveKit.
+
+Run these commands in Bash from the checkout root. The example uses the
+default local archive name. If you passed `--revision` to `release.py`,
+use the corresponding archive filename.
 
 ```bash
-(
-  set -eu
-  profile="$HOME/q2prox-profile"
-  mkdir -m 700 "$profile"
-  mkdir "$profile/baseq2"
-  cp "/path/to/QuakeII/baseq2/pak0.pak" "$profile/baseq2/"
-)
+work=$(mktemp -d "$HOME/q2prox-stage.XXXXXXXX")
+out="$work/packages"
+full=q2prox-1.6.2-hf3-linux-x86_64
+name=q2prox-1.6.2-hf3-linux.1-x86_64
+runtime="$work/$name"
+mkdir "$out" &&
+  (cd dist/linux-release/candidate && sha256sum -c SHA256SUMS &&
+   tar -xzf "$full.tar.gz" -C "$work") &&
+  python3 tools/linux/public/stage.py "$work/$full" "$runtime" > "$work/runtime.sha256" &&
+  (cd "$runtime" && sha256sum -c "$work/runtime.sha256") &&
+  tar --owner=0 --group=0 -C "$work" -czf "$out/$name.tar.gz" "$name"
 ```
 
-Use one of these commands each time. Both programs need the absolute profile
-path. Skip `install-shortcut.sh` for this layout because its shortcut omits
-`+set homedir`.
+The staged tree includes the Python 3 launcher, licenses and FFmpeg source.
+It excludes both upstream resource packs and personal game data. Test
+imports in a separate profile. Keep the staged tree unchanged.
+
+## Build packages
+
+Use the same shell and choose the command for your target. Each script
+takes the staged runtime and an output directory outside it. For the next
+revision, set `export Q2PROX_PACKAGE_VERSION=1.6.2.3-2` before packaging.
+
+| Format | Command | Build tools |
+| --- | --- | --- |
+| Debian / Ubuntu | `bash tools/linux/public/deb.sh "$runtime" "$out"` | Podman with a Debian 12 image |
+| Fedora | `bash tools/linux/public/rpm.sh "$runtime" "$out"` | `rpmbuild` |
+| Arch Linux | `bash tools/linux/public/arch/build.sh "$runtime" "$out"` | `makepkg` as a regular user |
+| AppImage | `bash tools/linux/public/appimage.sh "$runtime" "$out"` | curl, tar, desktop-file-utils and squashfs-tools |
+| Flatpak | `bash tools/linux/public/flatpak/build.sh "$runtime" "$out"` | Flatpak with `org.freedesktop.Platform` 26.08 for x86-64 |
+
+## Check the release files
+
+Review [third-party components and assets](../THIRD_PARTY.md) and
+[matching sources](../../tools/linux/public/SOURCES.md). Resolve any
+questions about redistribution, including the origin of fonts, sounds
+and textures. Check licenses, notices, build instructions and source
+archives against the binaries. Include only reviewed files in a fresh
+release directory. Generate a new checksum list there.
 
 ```sh
-"/opt/q2prox/Q2PRO-X" +set homedir "$HOME/q2prox-profile"
-"/opt/q2prox/q2proded" +set homedir "$HOME/q2prox-profile" +map base1
+test ! -e SHA256SUMS && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS
 ```
 
-Keep personal PAKs and settings across upgrades. Never copy old `.so` files
-into the profile. Test each update with a backup of an existing profile.
+Test each format on its target system before sharing it.
 
-## Checks before distribution
-
-Check [third-party components and assets](../THIRD_PARTY.md), including
-font atlases, sounds and textures with incomplete provenance. Resolve
-redistribution questions and prepare the matching notices, sources and
-build instructions for each artifact before sharing it. Exclude personal
-Quake II data from every format.
-
-| Format | Checks for a candidate |
-| --- | --- |
-| Git / source | Pin the full commit. Verify checksums, version, executable bits and a clean build from the extracted archive. |
-| Portable `.tar.gz` | Check runtime libraries on each target distribution. Load `base1` on the server and save client settings with the program directory read-only. |
-| [AppImage](https://docs.appimage.org/reference/best-practices.html) | Have `AppRun` pass the persistent profile path. Test the mounted image on the oldest supported system and replace it without losing settings. |
-| [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) | Import the user's PAK into writable app data. Test access after restart, graphics, audio and networking with minimal sandbox permissions. |
-| `.deb`, `.rpm`, Arch | Build in clean target environments. Check declared dependencies, installed paths, package ownership and install, upgrade and removal without changing user data. |
-
-For desktop packages, check that the installed `.desktop` file resolves
-`Exec` to a launcher that sets the profile and `Icon` to the installed icon.
-Launch from the applications menu after an upgrade and verify access to the
-same PAK and saved settings. These are acceptance checks for future packages.
+- Check installed paths, package ownership, libraries and desktop icon.
+  Launch from the menu and verify that the shortcut starts `q2prox`.
+- Import the data and load `base1` on the server. With the installation
+  read-only, save client settings and check them after restart.
+- Test a mounted AppImage on the oldest supported system. For Flatpak,
+  check file access after restart, graphics, audio and network permissions.
+- Test upgrade and removal with a copy of an existing profile. Verify
+  that settings and PAKs survive. Keep old `.so` files out of the profile.

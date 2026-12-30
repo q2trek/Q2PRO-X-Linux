@@ -1,16 +1,11 @@
 # Q2PRO-X for Linux x86-64
 
-[Download 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2) · [First launch](tools/linux/public/README.md) · [Русский](README_RU.md)
+[Download 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2) · [First launch](tools/linux/public/README.md) · [Build from source](docs/porting/LINUX.md) · [Русский](README_RU.md)
 
 This unofficial port of [ly’s Q2PRO-X](https://github.com/Quake-Journey/Q2PRO-X-Source)
 includes the Quake II client and dedicated server. To play, you’ll need
 `pak0.pak` from your own copy of Quake II and two Q2PRO-X resource packs.
 For maps `q2dm1` through `q2dm8`, also use `pak1.pak` from the classic Steam version.
-
-The packages support FFmpeg music playback, LiveKit voice chat and hosting a
-local OpenTDM-X game. The bot package is separate. **At release, the standard
-source has no compatible Linux package.** See the [player guide](tools/linux/public/README.md)
-for voice settings and package availability. You can also [build with system libraries](docs/porting/LINUX.md).
 
 <details>
 <summary>Windows x64 (upstream)</summary>

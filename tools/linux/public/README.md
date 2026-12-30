@@ -45,9 +45,8 @@ Game data goes in `baseq2/` inside the profile. Back up the profile before updat
 
 ## Voice chat and local bots
 
-The packages support LiveKit voice chat, FFmpeg music and local OpenTDM-X
-hosting. For voice, use **Sound & acoustics → Voice chat**. OpenAL is needed
-for both listening and transmitting.
+Configure voice chat in **Sound & acoustics → Voice chat**. You need OpenAL
+to hear other players and use your microphone.
 
 **Before you connect:** An existing profile keeps its voice settings. If
 autojoin, microphone and VAD are enabled, joining a game server can start voice
@@ -68,11 +67,10 @@ on the configured voice service. It includes the API version, game server
 address, player and display names, client version, room mode and, for a manual
 room, its name. The service returns connection details and a room token.
 
-Local bots need a separate compatible Linux OpenTDM-X package. **At release,
-the standard source does not offer one.** If the selected source has no
-compatible release, the client explains why. An already installed, working
-package can be used offline. If installation fails, do not delete the installer
-state manually.
+To install or update bots, see **Local bots** on the
+[release page](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2).
+After installation, you can play offline. If installation fails, do not
+delete the installer state manually.
 
 ## Portable archive requirements
 

@@ -38,7 +38,15 @@ struct RoomDelegate {
 static vc_lk_callbacks_t s_cb;
 static int s_num_participants;
 static struct { int integer; float value; } off{}, unity{1, 1}, *vc_receive_volume = &unity,
-    *vc_deafen = &off, *sys_exitonerror = &unity;
+    *vc_deafen = &off, *sys_exitonerror = &unity, *vc_enable = &unity, *vc_autojoin = &unity;
+static int s_state, deleted, retries;
+static char s_room_name[] = "old";
+static void vc_close_capture() {}
+static void vc_set_state(int next, const char *) { s_state = next; }
+static void vc_start_join() {
+    assert(!s_num_participants && !s_room_name[0]);
+    ++retries;
+}
 #define USE_CLIENT 1
 #define USE_VOICECHAT 1
 #define USE_SDL 1
@@ -65,7 +73,7 @@ static void qalSource3f(...) {}
 static void qalSourcef(...) {}
 static void qalSourcePlay(...) {}
 static void qalDeleteBuffers(...) {}
-static void qalDeleteSources(...) { assert(queued.empty()); }
+static void qalDeleteSources(...) { assert(queued.empty()); ++deleted; }
 static void qalSourceStop(...) { processed = queued.size(); }
 static void qalGetSourcei(ALuint, int key, int *out) {
     *out = key == AL_BUFFERS_PROCESSED ? processed :
@@ -136,4 +144,29 @@ int main(int argc, char **) {
     lk_on_audio_frame("A", pcm, 961);
     assert(queued.back() == 16383);
     puts("Leave/rejoin: dropped 100,200,300, accepted 400, clamped 961 samples");
+
+    const int before = deleted;
+    s_state = VC_CONNECTING;
+    s_cb.on_disconnected = lk_on_disconnected;
+    // A worker can report success after EOS, even after the game thread
+    // has already removed Disconnected from its queue.
+    lk_event(s_generation, EventType::Disconnected, "early close");
+    lk_event(s_generation, EventType::Connected, "late worker");
+    assert(s_events.size() == 1 && s_events.front().type == EventType::Disconnected);
+    vc_lk_frame();
+    assert(s_state == VC_ERROR && !s_num_participants && !s_room_name[0]);
+    assert(deleted == before + 1 && queued.empty());
+    lk_event(s_generation, EventType::Connected, "after drain");
+    lk_event(s_generation, EventType::Disconnected, "duplicate EOS");
+    assert(s_events.empty());
+    ++s_generation;
+    lk_event(s_generation, EventType::Connected, "new room");
+    assert(s_events.size() == 1 && s_events.front().type == EventType::Connected);
+    lk_event(s_generation, EventType::Join, "B", "Bob");
+    vc_lk_frame();
+    assert(s_num_participants == 1 && vc_find_participant("B") && !vc_find_participant("A"));
+    s_state = VC_CONNECTED;
+    lk_event(s_generation, EventType::Disconnected, "relay drop");
+    vc_lk_frame();
+    assert(retries == 1 && deleted == before + 2 && !s_num_participants);
 }

@@ -147,7 +147,7 @@
     "include/livekit/audio_processing_module.h": "b701656231224855cdd15e3cddb32a5277e235fdddf77e6b65dfe1d8c699f5ff",
     "include/livekit/audio_source.h": "c6a55fd80c4a19f177f37d0294c6b7c371edb21f058956d93969b174fdb8e8fe",
     "include/livekit/audio_stream.h": "c49f005c6aca1b09f3d711a56bc11f0a2600587806a0586acbdf12bda3ed7ef9",
-    "include/livekit/build.h": "7ad660fc3c2cc418f9b3d2f7269fc6240a073f31b00232b03d363f49d527164e",
+    "include/livekit/build.h": "6085386c234b4770877569a84eea466395916a9d1b76586e40f58505f8340a5c",
     "include/livekit/data_stream.h": "aef1f4b55f5135f3deb3ff17e29b2a760b55cbbcc63966afeadeebb0dfe05e6f",
     "include/livekit/data_track_error.h": "597800908466bbee9cd41bd8083b337493e66185b0d519cf60e810a65956c66c",
     "include/livekit/data_track_frame.h": "c0ec990e8527aa2c09a95db67fa797c0bd546f2fc0044eb8501586b568806f2c",
@@ -181,7 +181,7 @@
     "include/livekit/video_frame.h": "eb403569ec591601f6724c6568a3e75d15fada545320cf608f0b33e95d3c449a",
     "include/livekit/video_source.h": "2a7343411b675fc3c88f6e7c3feab75083937bc64e7aa6c00cb735964e1837c4",
     "include/livekit/video_stream.h": "5eb34b5c27976a850a9d43ca908e11a179bb4119a3c9c77cc07bdb337c6fa659",
-    "lib/liblivekit.so": "99e96340caedd45be210f654979ec3ca142b1716ca262304088f001d4c22aa98",
+    "lib/liblivekit.so": "07cd1245d0d1501646624ee94973399edf20ed264ca563db9832146dd2b6a6e9",
     "lib/liblivekit_ffi.so": "3bcc54ef5be251244fe430a5bc45a16c21fc152636e7667bb4b1853f2f0aab1f"
   },
   "ffmpeg-8.1.1.tar.xz": "b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3"

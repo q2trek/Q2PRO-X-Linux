@@ -185,6 +185,19 @@ void lk_event(uint64_t gen, EventType type, const std::string &id,
 {
     std::lock_guard<std::mutex> lock(s_events_mutex);
     if (!lk_gen_live(gen)) return;
+#ifdef __linux__
+    // The delegate may see an early disconnect while Connect is still
+    // publishing its initial snapshot. A queue drain must not retire this
+    // fence before the worker has finished with the same generation.
+    static uint64_t ended = UINT64_MAX;
+    if (ended == gen) return;
+    if (type == EventType::Disconnected) {
+        ended = gen;
+        s_events.erase(std::remove_if(s_events.begin(), s_events.end(),
+            [gen](const VoiceEvent &e) { return e.gen == gen && e.type == EventType::Connected; }), s_events.end());
+        s_audio_events.clear();
+    }
+#endif
     if (type == EventType::Audio) {
         auto it = s_subscriptions.find(id);
         if (it == s_subscriptions.end() || it->second != subscription) return;
@@ -300,6 +313,13 @@ public:
         if (&room != s_active_room.load(std::memory_order_acquire)) return;
         lk_event(gen, EventType::Disconnected, "remote disconnect");
     }
+#ifdef __linux__
+    void onRoomEos(livekit::Room &room, const livekit::RoomEosEvent &) override {
+        const uint64_t gen = s_generation.load(std::memory_order_acquire);
+        if (&room != s_active_room.load(std::memory_order_acquire)) return;
+        lk_event(gen, EventType::Disconnected, "room closed");
+    }
+#endif
 };
 
 Q2RoomDelegate s_delegate;
@@ -351,6 +371,16 @@ bool vc_lk_connect(const char *relay_url, const char *room_name, const char *tok
             ok = false;
         }
 
+#ifdef __linux__
+        // Replaying an early subscription can fail after the SDK acquired
+        // a real room. Disconnect is a no-op if no room was installed.
+        if (!ok) {
+            if (!room_ptr->Disconnect(VC_DISCONNECT_ACK_MS))
+                lk_park_zombie(room_ptr);
+            lk_event(gen, EventType::Disconnected, "connect failed");
+            return;
+        }
+#endif
         if (!lk_gen_live(gen)) {
             /* This attempt was superseded or torn down while connecting.
              * Nobody else owns this room: leave it confirmed if it did
@@ -363,6 +393,12 @@ bool vc_lk_connect(const char *relay_url, const char *room_name, const char *tok
         if (ok) {
             try {
                 auto *lp = room_ptr->localParticipant();
+#ifdef __linux__
+                if (!lp) {
+                    lk_event(gen, EventType::Disconnected, "room closed");
+                    return;
+                }
+#endif
                 if (lp) {
                     lp->publishAudioTrack("microphone", src,
                                           livekit::TrackSource::SOURCE_MICROPHONE);

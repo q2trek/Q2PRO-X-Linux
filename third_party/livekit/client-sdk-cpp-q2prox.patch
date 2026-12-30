@@ -5,7 +5,7 @@ index 0987c29..3d3a2df 100644
 @@ -173,6 +173,24 @@ public:
    /// Returns a snapshot of all current remote participants.
    std::vector<std::shared_ptr<RemoteParticipant>> remoteParticipants() const;
- 
+
 +  /* Explicit, confirmed, client-initiated leave.
 +   *
 +   * Sends a LiveKit DisconnectRequest for this room and waits (bounded) for
@@ -28,13 +28,49 @@ index 0987c29..3d3a2df 100644
     *
     * When a remote participant opens a text stream with the given topic,
 diff --git a/src/ffi_client.cpp b/src/ffi_client.cpp
-index 9c20691..aadd4ac 100644
+index 9c20691..9110a81 100644
 --- a/src/ffi_client.cpp
 +++ b/src/ffi_client.cpp
-@@ -412,6 +412,43 @@ FfiClient::connectAsync(const std::string &url, const std::string &token,
+@@ -291,6 +291,13 @@ std::future<proto::ConnectCallback>
+ FfiClient::connectAsync(const std::string &url, const std::string &token,
+                         const RoomOptions &options) {
+
++  return connectAsync(url, token, options, nullptr);
++}
++
++std::future<proto::ConnectCallback>
++FfiClient::connectAsync(const std::string &url, const std::string &token,
++                        const RoomOptions &options,
++                        std::shared_ptr<std::atomic<std::uint64_t>> room) {
+   // Generate client-side async_id first
+   const AsyncId async_id = generateAsyncId();
+
+@@ -302,8 +309,8 @@ FfiClient::connectAsync(const std::string &url, const std::string &token,
+         return event.has_connect() && event.connect().async_id() == async_id;
+       },
+       // handler lambda: fill the promise with RoomInfo or an exception
+-      [](const proto::FfiEvent &event,
+-         std::promise<proto::ConnectCallback> &pr) {
++      [room](const proto::FfiEvent &event,
++             std::promise<proto::ConnectCallback> &pr) {
+         const auto &connectCb = event.connect();
+         if (!connectCb.error().empty()) {
+           pr.set_exception(
+@@ -311,6 +318,10 @@ FfiClient::connectAsync(const std::string &url, const std::string &token,
+           return;
+         }
+
++        // Rust starts forwarding room events as soon as this callback
++        // returns. Bind the preinstalled listener before waking Connect.
++        if (room)
++          room->store(connectCb.result().room().handle().id());
+         pr.set_value(connectCb);
+       });
+
+@@ -412,6 +423,43 @@ FfiClient::connectAsync(const std::string &url, const std::string &token,
    return fut;
  }
- 
+
 +std::future<void> FfiClient::disconnectAsync(std::uint64_t room_handle) {
 +  // Generate client-side async_id first
 +  const AsyncId async_id = generateAsyncId();
@@ -76,40 +112,154 @@ index 9c20691..aadd4ac 100644
  std::future<std::vector<RtcStats>>
  FfiClient::getTrackStatsAsync(uintptr_t track_handle) {
 diff --git a/src/ffi_client.h b/src/ffi_client.h
-index bc5fd3e..72306b7 100644
+index bc5fd3e..889c73f 100644
 --- a/src/ffi_client.h
 +++ b/src/ffi_client.h
-@@ -96,6 +96,12 @@ public:
+@@ -96,6 +96,22 @@ public:
    std::future<proto::ConnectCallback> connectAsync(const std::string &url,
                                                     const std::string &token,
                                                     const RoomOptions &options);
++  std::future<proto::ConnectCallback>
++  connectAsync(const std::string &url, const std::string &token,
++               const RoomOptions &options,
++               std::shared_ptr<std::atomic<std::uint64_t>> room);
++  Listener takeListener(ListenerId id) {
++    std::lock_guard<std::mutex> guard(lock_);
++    auto node = listeners_.extract(id);
++    return node.empty() ? Listener{} : std::move(node.mapped());
++  }
++
 +  // Explicit client-initiated room disconnect (DisconnectRequest →
 +  // DisconnectCallback).  The returned future completes when the server-side
 +  // close finished; Q2PRO-X waits on it (bounded) before dropping the room
 +  // handle so a normal exit performs a confirmed leave instead of relying on
 +  // relay timeouts.
 +  std::future<void> disconnectAsync(std::uint64_t room_handle);
- 
+
    // Track APIs
    std::future<std::vector<RtcStats>> getTrackStatsAsync(uintptr_t track_handle);
 diff --git a/src/room.cpp b/src/room.cpp
-index a918691..eeefa13 100644
+index a918691..14bd440 100644
 --- a/src/room.cpp
 +++ b/src/room.cpp
-@@ -39,7 +39,9 @@
+@@ -35,11 +35,14 @@
+ #include "lk_log.h"
+ #include "livekit_ffi.h"
+ #include "room.pb.h"
++#include "room_listener.h"
+ #include "room_proto_converter.h"
  #include "trace/trace_event.h"
  #include "track.pb.h"
  #include "track_proto_converter.h"
 +#include <chrono>
  #include <functional>
 +#include <future>
- 
+
  namespace livekit {
- 
-@@ -222,6 +224,37 @@ RemoteParticipant *Room::remoteParticipant(const std::string &identity) const {
+
+@@ -67,38 +70,35 @@ createRemoteParticipant(const proto::OwnedParticipant &owned) {
+       pinfo.metadata(), std::move(attrs), kind, reason);
+ }
+
++void removeRoomListener(int id) {
++  if (!id)
++    return;
++  auto fn = FfiClient::instance().takeListener(id);
++  if (auto *listener = fn.target<RoomListener<FfiEvent>>())
++    listener->close();
++}
++
+ } // namespace
+ Room::Room()
+     : subscription_thread_dispatcher_(
+           std::make_unique<SubscriptionThreadDispatcher>()) {}
+
+ Room::~Room() {
++  removeRoomListener(listener_id_);
+   if (subscription_thread_dispatcher_) {
+     subscription_thread_dispatcher_->stopAll();
+   }
+
+-  int listener_to_remove = 0;
+   std::unique_ptr<LocalParticipant> local_participant_to_cleanup;
+   {
+     std::lock_guard<std::mutex> g(lock_);
+-    listener_to_remove = listener_id_;
+     listener_id_ = 0;
+     // Move local participant out for cleanup outside the lock
+     local_participant_to_cleanup = std::move(local_participant_);
+   }
+
+-  // Shutdown local participant (unregisters RPC handlers, etc.) before
+-  // removing the listener. This prevents in-flight RPC responses from
+-  // trying to use destroyed handles.
+-  if (local_participant_to_cleanup) {
++  if (local_participant_to_cleanup)
+     local_participant_to_cleanup->shutdown();
+-  }
+-
+-  if (listener_to_remove != 0) {
+-    FfiClient::instance().RemoveListener(listener_to_remove);
+-  }
+-
+-  // local_participant_to_cleanup is destroyed here after listener is removed
+ }
+
+ void Room::setDelegate(RoomDelegate *delegate) {
+@@ -117,8 +117,13 @@ bool Room::Connect(const std::string &url, const std::string &token,
+     }
+     connection_state_ = ConnectionState::Reconnecting;
+   }
+-  auto fut = FfiClient::instance().connectAsync(url, token, options);
++  removeRoomListener(listener_id_);
++  listener_id_ = 0;
+   try {
++    RoomListener<FfiEvent> events([this](const FfiEvent &e) { OnEvent(e); });
++    listener_id_ = FfiClient::instance().AddListener(events);
++    auto fut = FfiClient::instance().connectAsync(url, token, options,
++                                                  events.handle());
+     auto connectCb =
+         fut.get(); // fut will throw if it fails to connect to the room
+
+@@ -189,19 +194,24 @@ bool Room::Connect(const std::string &url, const std::string &token,
+       connection_state_ = ConnectionState::Connected;
+     }
+
+-    // Install listener (Room is fully initialized)
+-    auto listenerId = FfiClient::instance().AddListener(
+-        std::bind(&Room::OnEvent, this, std::placeholders::_1));
++    return events.publish();
++  } catch (...) {
++    removeRoomListener(listener_id_);
++    listener_id_ = 0;
+     {
+       std::lock_guard<std::mutex> g(lock_);
+-      listener_id_ = listenerId;
++      // A replayed subscription can throw after the Rust room was
++      // installed. Keep it disconnectable for the caller's bounded leave.
++      if (!room_handle_)
++        connection_state_ = ConnectionState::Disconnected;
++    }
++    try {
++      throw;
++    } catch (const std::exception &e) {
++      LK_LOG_ERROR("Room::Connect failed: {}", e.what());
++    } catch (...) {
++      LK_LOG_ERROR("Room::Connect failed");
+     }
+-
+-    return true;
+-  } catch (const std::exception &e) {
+-    // On error, set the connection_state_ to Disconnected
+-    connection_state_ = ConnectionState::Disconnected;
+-    LK_LOG_ERROR("Room::Connect failed: {}", e.what());
+     return false;
+   }
+ }
+@@ -222,6 +232,37 @@ RemoteParticipant *Room::remoteParticipant(const std::string &identity) const {
    return it == remote_participants_.end() ? nullptr : it->second.get();
  }
- 
+
 +bool Room::Disconnect(int timeout_ms) {
 +  std::shared_ptr<FfiHandle> handle;
 +  {
@@ -144,3 +294,143 @@ index a918691..eeefa13 100644
  std::vector<std::shared_ptr<RemoteParticipant>>
  Room::remoteParticipants() const {
    std::lock_guard<std::mutex> guard(lock_);
+@@ -1158,8 +1199,6 @@ void Room::OnEvent(const FfiEvent &event) {
+         subscription_thread_dispatcher_->stopAll();
+       }
+
+-      int listener_to_remove = 0;
+-
+       // Move state out of lock scope before destroying to avoid holding lock
+       // during potentially long destructors
+       std::unique_ptr<LocalParticipant> old_local_participant;
+@@ -1174,8 +1213,6 @@ void Room::OnEvent(const FfiEvent &event) {
+
+       {
+         std::lock_guard<std::mutex> guard(lock_);
+-        listener_to_remove = listener_id_;
+-        listener_id_ = 0;
+
+         // Reset connection state
+         connection_state_ = ConnectionState::Disconnected;
+@@ -1189,13 +1226,9 @@ void Room::OnEvent(const FfiEvent &event) {
+         old_byte_readers = std::move(byte_stream_readers_);
+       }
+
+-      // Remove listener outside lock
+-      if (listener_to_remove != 0) {
+-        FfiClient::instance().RemoveListener(listener_to_remove);
+-      }
+-
+-      // Old state will be destroyed here when going out of scope
+-
++      // Never wait on this listener from its own callback. Moving the
++      // handles above makes later events inert. The owner retires the
++      // listener on destruction or before the next connection.
+       RoomEosEvent ev;
+       if (delegate_snapshot) {
+         delegate_snapshot->onRoomEos(*this, ev);
+diff --git a/src/room_listener.h b/src/room_listener.h
+new file mode 100644
+index 0000000..31b7eb9
+--- /dev/null
++++ b/src/room_listener.h
+@@ -0,0 +1,99 @@
++#pragma once
++
++#include <atomic>
++#include <condition_variable>
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++namespace livekit {
++
++// PushEvent copies listeners before calling them. All copies share the same
++// startup queue and lifetime fence, including callbacks racing removal.
++template <class Event> class RoomListener {
++  struct State {
++    std::mutex lock;
++    std::condition_variable idle;
++    std::atomic<std::uint64_t> room{0};
++    std::vector<Event> pending;
++    std::function<void(const Event &)> deliver;
++    bool starting = true;
++    bool closed = false;
++    unsigned active = 0;
++  };
++  std::shared_ptr<State> state = std::make_shared<State>();
++
++public:
++  explicit RoomListener(std::function<void(const Event &)> fn) {
++    state->deliver = std::move(fn);
++  }
++
++  std::shared_ptr<std::atomic<std::uint64_t>> handle() const {
++    return {state, &state->room};
++  }
++
++  void operator()(const Event &event) const {
++    if (event.has_room_event()) {
++      const auto room = state->room.load();
++      if (!room || event.room_event().room_handle() != room)
++        return;
++    } else if (!event.has_rpc_method_invocation()) {
++      return; // Never queue audio, video, logs or async replies.
++    }
++    {
++      std::lock_guard<std::mutex> guard(state->lock);
++      if (state->closed)
++        return;
++      if (state->starting) {
++        if (event.has_room_event())
++          state->pending.push_back(event);
++        return;
++      }
++      ++state->active;
++    }
++
++    struct Done {
++      State &s;
++      ~Done() {
++        std::lock_guard<std::mutex> guard(s.lock);
++        if (!--s.active)
++          s.idle.notify_all();
++      }
++    } done{*state};
++    state->deliver(event);
++  }
++
++  // The connecting thread owns the Room until publish returns. Delegates
++  // run outside the mutex and may trigger more events during the drain.
++  bool publish() const {
++    bool connected = true;
++    std::vector<Event> batch;
++    for (;;) {
++      {
++        std::lock_guard<std::mutex> guard(state->lock);
++        if (state->pending.empty()) {
++          state->starting = false;
++          return connected;
++        }
++        batch.swap(state->pending);
++      }
++      for (const auto &event : batch) {
++        const auto &ev = event.room_event();
++        if (ev.has_disconnected() || ev.has_eos())
++          connected = false;
++        state->deliver(event);
++      }
++      batch.clear();
++    }
++  }
++
++  void close() const {
++    std::unique_lock<std::mutex> guard(state->lock);
++    state->closed = true;
++    state->pending.clear();
++    state->idle.wait(guard, [&] { return state->active == 0; });
++  }
++};
++} // namespace livekit

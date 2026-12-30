@@ -35,6 +35,8 @@ def production():
         "static vc_participant_t s_participants[VC_MAX_PARTICIPANTS];",
         "static void vc_destroy_participant_audio(vc_participant_t *p);",
         vc[vc.index("static vc_participant_t *vc_find_participant("):vc.index("   OpenAL capture\n")].rsplit("/*", 1)[0],
+        function(vc, "static void vc_clear_room("),
+        function(vc, "static void lk_on_disconnected("),
     ])
 
 

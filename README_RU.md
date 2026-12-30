@@ -1,15 +1,19 @@
 # Q2PRO-X для Linux x86-64
 
-[Скачать 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.1) · [Первый запуск](tools/linux/public/README_RU.md) · [English](README.md)
+[Скачать 1.6.2 HF3](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/v1.6.2-hf3-linux.2) · [Первый запуск](tools/linux/public/README_RU.md) · [English](README.md)
 
 Это неофициальный порт [Q2PRO-X от ly](https://github.com/Quake-Journey/Q2PRO-X-Source)
 для Linux. В сборку входят клиент Quake II и выделенный сервер. Для игры нужны
 `pak0.pak` из вашей копии Quake II и два архива с ресурсами Q2PRO-X.
+Для карт с `q2dm1` по `q2dm8` понадобится также `pak1.pak` из классической
+версии игры в Steam.
 
-Клиент воспроизводит музыку через FFmpeg. В готовых сборках отключены
-голосовой чат LiveKit и локальные боты. Клиент и сервер можно
-[собрать с системными библиотеками](docs/porting/LINUX.md) (инструкция на английском).
-Для голосового чата соберите клиент с LiveKit SDK.
+Сборки поддерживают музыку через FFmpeg, голосовой чат LiveKit и локальную
+игру OpenTDM-X. Пакет ботов устанавливается отдельно. **На момент выпуска
+в обычном источнике нет совместимого пакета для Linux.** Настройки голоса и условия установки
+описаны в [инструкции игрока](tools/linux/public/README_RU.md). Клиент и сервер
+можно также [собрать с системными библиотеками](docs/porting/LINUX.md)
+(инструкция на английском).
 
 <details>
 <summary>Windows x64 (оригинал)</summary>

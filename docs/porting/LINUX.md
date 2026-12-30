@@ -116,7 +116,7 @@ releases. The script fetches and verifies the resources itself.
 Supply a stock Quake II `pak0.pak` with `maps/base1.bsp` and a matching
 FFmpeg build. [media-inputs.json](../../tools/linux/media-inputs.json)
 pins the SHA-256 of each SDK file. The script rejects mismatches even
-if the versions agree. Both builds disable local bots.
+if the versions agree. The release profile enables LiveKit and local OpenTDM-X hosting.
 
 - **FFmpeg 8.1.1.** Keep the unmodified [source archive](https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz)
   beside the SDK directory. The [download helper](../../tools/linux/ffmpeg/build.sh)
@@ -126,7 +126,7 @@ if the versions agree. Both builds disable local bots.
   `/src`. From `/work`, run `/src/tools/linux/ffmpeg/build.sh build /work`.
   This embeds the required prefix `/work/build-ffmpeg` and leaves
   `build-ffmpeg/` next to `ffmpeg-8.1.1.tar.xz` on the host.
-- **LiveKit (optional, local tests only).** The [SDK script](../../tools/linux/livekit/build.sh) lists
+- **LiveKit.** The [SDK script](../../tools/linux/livekit/build.sh) lists
   Debian build dependencies with `packages`. As a regular user, run it
   with `fetch CACHE`, then `build CACHE WORK` using the same cache and
   an empty workspace. It applies the project patch and installs to
@@ -136,16 +136,14 @@ if the versions agree. Both builds disable local bots.
 To prepare a build for public packaging, run this from the checkout.
 
 ```sh
-python3 -B tools/linux/release.py --without-voice \
+python3 -B tools/linux/release.py --livekit-sdk "$PWD/deps/lk-sdk-linux" \
   --pak0 /path/to/QuakeII/baseq2/pak0.pak \
   --ffmpeg-root "$HOME/media/build-ffmpeg"
 ```
 
-For local voice chat tests, replace `--without-voice` with
-`--livekit-sdk "$PWD/deps/lk-sdk-linux"`. Public staging rejects
-voice-enabled builds.
+For a negative-control build without voice, use `--without-voice` instead.
 
-Both modes compile the game and run the project checks with your PAK
+The release build compiles the game and runs the project checks with your PAK
 mounted read-only. Add `--checks-only` to stop there and keep the log.
 Otherwise the script verifies the two local archives, rebuilds the client
 offline with the archived SDKs and tests the game archive in six Linux
@@ -156,4 +154,4 @@ containers. It uploads nothing.
 See the [local test guide](../../tools/linux/README.md) to use it.
 The `private/` directory holds a rebuild archive, checksum and log.
 For distribution, [stage a separate runtime](DISTRIBUTION.md#stage-the-public-runtime)
-from the verified candidate built without voice chat.
+from the verified candidate with voice and local hosting enabled.

@@ -4,9 +4,9 @@ For installation and data import, see the player guides in
 [English](../../tools/linux/public/README.md) and
 [Russian](../../tools/linux/public/README_RU.md).
 
-Build from one clean, full Git clone. The tag `v1.6.2-hf3-linux.1`, source
+Build from one clean, full Git clone. The tag `v1.6.2-hf3-linux.2`, source
 archive and binaries must identify the same commit. Native packages use
-`1.6.2.3-1` for 1.6.2, hotfix 3, Linux revision 1. Bump the revision in
+`1.6.2.3-2` for 1.6.2, hotfix 3, Linux revision 2. Bump the revision in
 the tag, filenames and packages together for a rebuild.
 
 ## Export a source snapshot
@@ -34,7 +34,7 @@ of these three files.
   test -z "$existing"
   count=$(git rev-list --count "$sha")
   version="r${count}~${sha:0:7}"
-  name=q2prox-1.6.2-hf3-linux.1-source
+  name=q2prox-1.6.2-hf3-linux.2-source
   out=$(mktemp -d "$HOME/q2prox-source.XXXXXXXX")
   printf '%s\n' "$version" > "$out/VERSION"
   printf '%s\n' "$sha" > "$out/COMMIT"
@@ -59,16 +59,16 @@ game PAKs. A portable rebuild also needs the inputs in [section 3](LINUX.md#3-po
 ## Stage the public runtime
 
 Run [the portable build](LINUX.md#3-portable-builds-for-maintainers) with
-`--without-voice` and omit `--checks-only`. **Never publish files from
+`--livekit-sdk` and omit `--checks-only`. **Never publish files from
 `dist/`.** The local candidate contains upstream resources. The private
 archive includes prebuilt SDKs, and the work folders can contain logs and
 local paths.
 
 Use the same checkout and keep `HEAD` unchanged. The command
-`python3 tools/linux/public/stage.py FULL_DIR EMPTY_NEW_DIR` takes the
+`python3 tools/linux/public/stage.py FULL_DIR EMPTY_NEW_DIR --archive PATH --archive-sha256 HEX` takes the
 extracted game directory and creates a new directory outside it. The
 destination must not exist. You need `readelf` from binutils. Staging
-rejects a mismatched build or a client linked to LiveKit.
+verifies the archive digest and matches the executables against the archive.
 
 Run these commands in Bash from the checkout root. The example uses the
 default local archive name. If you passed `--revision` to `release.py`,
@@ -78,25 +78,27 @@ use the corresponding archive filename.
 work=$(mktemp -d "$HOME/q2prox-stage.XXXXXXXX")
 out="$work/packages"
 full=q2prox-1.6.2-hf3-linux-x86_64
-name=q2prox-1.6.2-hf3-linux.1-x86_64
+name=q2prox-1.6.2-hf3-linux.2-x86_64
 runtime="$work/$name"
 mkdir "$out" &&
   (cd dist/linux-release/candidate && sha256sum -c SHA256SUMS &&
    tar -xzf "$full.tar.gz" -C "$work") &&
-  python3 tools/linux/public/stage.py "$work/$full" "$runtime" > "$work/runtime.sha256" &&
+  archive="$PWD/dist/linux-release/candidate/$full.tar.gz" &&
+  archive_sha256=$(sha256sum "$archive" | cut -d' ' -f1) &&
+  python3 tools/linux/public/stage.py "$work/$full" "$runtime" \
+    --archive "$archive" --archive-sha256 "$archive_sha256" > "$work/runtime.sha256" &&
   (cd "$runtime" && sha256sum -c "$work/runtime.sha256") &&
   tar --owner=0 --group=0 -C "$work" -czf "$out/$name.tar.gz" "$name"
 ```
 
-The staged tree includes the Python 3 launcher, licenses and FFmpeg source.
+The staged tree includes the Python 3 launcher, licenses, LiveKit libraries and FFmpeg source.
 It excludes both upstream resource packs and personal game data. Test
 imports in a separate profile. Keep the staged tree unchanged.
 
 ## Build packages
 
 Use the same shell and choose the command for your target. Each script
-takes the staged runtime and an output directory outside it. For the next
-revision, set `export Q2PROX_PACKAGE_VERSION=1.6.2.3-2` before packaging.
+takes the staged runtime and an output directory outside it. Set `export Q2PROX_PACKAGE_VERSION=1.6.2.3-2` before packaging.
 
 | Format | Command | Build tools |
 | --- | --- | --- |

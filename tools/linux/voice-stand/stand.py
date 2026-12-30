@@ -28,9 +28,11 @@ PREPARE = f"{HTTP}:7883"
 FAILED_PREPARE = f"{HTTP}:7884"
 RELAY_IP = os.environ.get("VOICE_STAND_RELAY_IP")
 PROCESSES = []
+PULSE_MODULES = {}
 SCENARIO_ERRORS = (RuntimeError, ValueError, OSError, StopIteration, struct.error,
                    subprocess.SubprocessError)
-FAILURE_SCENARIOS = ("5.6 quit while connecting", "5.6 relay-unreachable", "5.6 prepare-stopped")
+FAILURE_SCENARIOS = ("5.6 quit while connecting", "5.6 leave while connecting",
+                    "5.6 relay-unreachable", "5.6 prepare-stopped")
 MEDIA_SCENARIOS = ("5.5 tones both ways", "5.5 PTT held", "5.5 PTT off", "5.5 PTT released")
 
 
@@ -179,8 +181,9 @@ def start_stand():
     until("PulseAudio", pulse_ready)
     for player in ("A", "B"):
         for kind in ("mic", "out"):
-            pulse("load-module", "module-null-sink", f"sink_name={player}_{kind}",
-                  "rate=48000", "channels=1")
+            PULSE_MODULES[f"{player}_{kind}"] = pulse(
+                "load-module", "module-null-sink", f"sink_name={player}_{kind}",
+                "rate=48000", "channels=1")
     expected = {f"{player}_{kind}" for player in ("A", "B") for kind in ("mic", "out")}
     for kind, names in (("sinks", expected), ("sources", {f"{name}.monitor" for name in expected})):
         listing = pulse("list", "short", kind)
@@ -229,9 +232,12 @@ class Client:
         self.game = game = WORK / label
         subprocess.run(["cp", "-a", "--reflink=auto", "/resources", game], check=True)
         subprocess.run(["chmod", "-R", "u+w", game], check=True)
-        for item in ("Q2PRO-X", "q2proded", "gamex86_64.so"):
-            target = game / "baseq2/q2pro-x" if item.endswith(".so") else game
-            subprocess.run(["cp", layout / item, target], check=True)
+        for item in ("Q2PRO-X", "q2proded"):
+            subprocess.run(["cp", layout / item, game], check=True)
+        game_module = layout / "gamex86_64.so"
+        if not game_module.is_file():
+            game_module = layout / "baseq2/q2pro-x/gamex86_64.so"
+        subprocess.run(["cp", game_module, game / "baseq2/q2pro-x"], check=True)
         if (layout / "lib").is_dir():
             subprocess.run(["cp", "-a", layout / "lib", game], check=True)
         (game / "baseq2/pak0.pak").symlink_to("/assets/pak0.pak")
@@ -348,9 +354,34 @@ def fixture():
     print("5.2 PASS", flush=True)
 
 
+def capture_source_is_open(source):
+    index = next((row[0] for row in pulse_rows("sources") if row[1] == source), None)
+    return index is not None and any(row[1] == index for row in pulse_rows("source-outputs"))
+
+
 def capture_is_open(player):
-    index = next(row[0] for row in pulse_rows("sources") if row[1] == f"{player}_mic.monitor")
-    return any(row[1] == index for row in pulse_rows("source-outputs"))
+    return capture_source_is_open(f"{player}_mic.monitor")
+
+
+def select_capture_source(client, source):
+    listing = client.command("voice_mic_list")
+    indexes = [int(match.group(1)) for line in listing.splitlines()
+               if (match := re.match(r"^\s*\[(\d+)\]", line)) and int(match.group(1)) > 0]
+    if not indexes:
+        raise RuntimeError(f"voice_mic_list found no explicit capture devices: {listing}")
+    for index in indexes:
+        client.command(f"voice_mic_pick {index}")
+        try:
+            until(f"capture on {source}", lambda: capture_source_is_open(source), seconds=1)
+            return index
+        except RuntimeError:
+            pass
+    raise RuntimeError(f"voice_mic_pick could not select {source}; devices were {listing}")
+
+
+def capture_status(client):
+    match = re.search(r"^  capture: +([a-z]+)$", client.command("voice_status"), re.M)
+    return match.group(1) if match else None
 
 
 def joined(a, b):
@@ -501,6 +532,19 @@ def quit_while_connecting(layout):
     require(time.monotonic() - start <= 10, "quit while connecting exceeded 10 s")
 
 
+def leave_while_connecting(layout):
+    c = Client("client-leave-connecting", "A", layout, prepare=FAILED_PREPARE, audio=False)
+    c.command("voice_join")
+    c.status("CONNECTING")
+    c.command("voice_leave")
+    c.status("IDLE", 0)
+    # Let the pending local relay connection finish and prove its callback cannot rejoin.
+    time.sleep(17)
+    c.status("IDLE", 0)
+    room_is()
+    c.quit()
+
+
 def failure_cases(prepare, layout, scenario):
     def failed_join(label, player, address):
         client = Client(label, player, layout, prepare=address, audio=False)
@@ -511,6 +555,8 @@ def failure_cases(prepare, layout, scenario):
         client.quit()
     with scenario("5.6 quit while connecting"):
         quit_while_connecting(layout)
+    with scenario("5.6 leave while connecting"):
+        leave_while_connecting(layout)
     with scenario("5.6 relay-unreachable"):
         failed_join("relay-unreachable", "Unreachable", FAILED_PREPARE)
         require(any(request["player_name"] == "Unreachable"
@@ -565,36 +611,97 @@ def failures():
     failure_cases(prepare, Path("/candidate"), scenario)
 
 
+def cancel():
+    scenario = scenario_report("setup", "5.6 leave while connecting")
+    with scenario("setup"):
+        control()
+        start_stand()
+        start_prepare("prepare-unreachable", FAILED_PREPARE,
+                      f"ws://{RELAY_IP or '127.0.0.1'}:7880")
+    with scenario("5.6 leave while connecting"):
+        leave_while_connecting(Path("/candidate"))
+
+
+def devices():
+    scenario = scenario_report("setup", "5.6 microphone switch and loss")
+    with scenario("setup"):
+        control()
+        start_stand()
+        drain_outputs()
+    with scenario("5.6 microphone switch and loss"):
+        a = Client("client-a", "A", Path("/candidate"))
+        b = Client("client-b", "B", Path("/candidate"))
+        a.command("voice_join")
+        b.command("voice_join")
+        joined(a, b)
+        b.command("set vc_mic_enable 0")
+        until("B microphone closed", lambda: not capture_is_open("B"))
+
+        original = record_tones(a, "device-default", "A", "B", (440,), 3, True)
+        check_tone(original, 440, 0.8, 1.5)
+        level = peak_band_rms(original, 440, 0.8, 1.5)
+        limit = max(0.001, 0.01 * level)
+
+        select_capture_source(a, "B_mic.monitor")
+        until("A capture switched to B microphone", lambda: capture_source_is_open("B_mic.monitor"))
+        require(capture_status(a) == "open", "voice_status did not report capture open after switching")
+        stale = record_tones(a, "device-old-source", "A", "B", (440,), 3, True)
+        check_ptt_silence(stale, 0, limit)
+        switched = record_tones(a, "device-new-source", "B", "B", (440,), 3, True)
+        check_tone(switched, 440, 0.8, 1.5)
+
+        pulse("unload-module", PULSE_MODULES["B_mic"])
+        until("A capture closed after device loss",
+              lambda: capture_status(a) == "closed", seconds=10)
+        replacement = "C"
+        pulse("load-module", "module-null-sink", f"sink_name={replacement}_mic",
+              "rate=48000", "channels=1")
+        until("replacement microphone monitor", lambda: any(
+            row[1] == f"{replacement}_mic.monitor" for row in pulse_rows("sources")), seconds=2)
+        select_capture_source(a, f"{replacement}_mic.monitor")
+        until("A capture recovered on replacement microphone",
+              lambda: capture_source_is_open(f"{replacement}_mic.monitor"))
+        require(capture_status(a) == "open", "voice_status did not report capture open after recovery")
+        recovered = record_tones(a, "device-recovered", replacement, "B", (440,), 3, True)
+        check_tone(recovered, 440, 0.8, 1.5)
+        a.quit()
+        b.quit()
+        print("5.6 microphone switch/loss/recovery PASS", flush=True)
+
+
 def availability():
     control()
     start_stand()
-    release = Client("release", "Release", Path("/release"), control=True,
-                     startup=("+set", "vc_server", PREPARE, "+set", "vc_room_mode", "manual",
-                              "+set", "vc_room_name", ROOM, "+set", "vc_enable", "1"))
+    no_voice = Client("no-voice", "NoVoice", Path("/no-voice"), control=True,
+                      startup=("+set", "vc_server", PREPARE, "+set", "vc_room_mode", "manual",
+                               "+set", "vc_room_name", ROOM, "+set", "vc_enable", "1"))
+    info = no_voice.command("q2prox_feature_info voice_join")
+    require("voice_join: command, voice: unavailable\n" in info,
+            f"no_voice must report voice unavailable; observed:\n{info}")
+    require('"voice_join" is not available in this build' in no_voice.command("voice_join"),
+            "no_voice voice_join diagnostic did not report unavailable")
+    no_voice.quit()
+    require(prepare_count("prepare") == 0, "no_voice attempted a voice prepare request")
+    print("5.7 no_voice PASS (voice unavailable, no prepare request)", flush=True)
+    release = Client("release", "A", Path("/candidate"))
     info = release.command("q2prox_feature_info voice_join")
-    require("voice_join: command, voice: unavailable\n" in info, info)
-    require('"voice_join" is not available in this build' in release.command("voice_join"),
-            "wrong diagnostic from release voice_join")
-    release.quit()
-    require(prepare_count("prepare") == 0, "release attempted a voice prepare request")
-    print("5.7 release PASS (voice unavailable, no prepare request)", flush=True)
-    voice = Client("voice", "A", Path("/candidate"))
-    info = voice.command("q2prox_feature_info voice_join")
-    require("voice_join: command, voice: available\n" in info, info)
-    voice.command("voice_join")
-    voice.status("CONNECTED")
+    require("voice_join: command, voice: available\n" in info,
+            f"release must report voice available; observed:\n{info}")
+    release.command("voice_join")
+    release.status("CONNECTED")
     room_is("A")
     require(prepare_count("prepare") == 1
             and [item["player_name"] for item in prepared("prepare")] == ["A"],
-            "expected one prepare request from the voice build")
-    voice.quit()
-    print("5.7 PASS", flush=True)
+            "release expected one prepare request from the voice build")
+    release.quit()
+    print("5.7 release PASS (voice available, one prepare request)", flush=True)
 
 
 if __name__ == "__main__":
     mode = sys.argv[1]
     try:
-        {"smoke": smoke, "suite": suite, "failures": failures,
+        {"smoke": smoke, "suite": suite, "failures": failures, "cancel": cancel,
+         "devices": devices,
          "fixture": fixture, "availability": availability}[mode]()
     except SCENARIO_ERRORS as error:
         print(f"{mode} FAIL: {error}", flush=True)

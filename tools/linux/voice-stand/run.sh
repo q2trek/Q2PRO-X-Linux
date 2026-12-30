@@ -4,13 +4,13 @@ set -euo pipefail
 stand=$(cd -- "$(dirname -- "$0")" && pwd)
 usage() {
     echo "Usage: $0 smoke IMAGE EMPTY_OUTPUT" >&2
-    echo "       $0 {suite|failures|fixture} IMAGE EMPTY_OUTPUT RESOURCES PAK0 STAGE1_BINARIES VOICE_LAYOUT" >&2
-    echo "       $0 availability IMAGE EMPTY_OUTPUT RESOURCES PAK0 STAGE1_BINARIES VOICE_LAYOUT RELEASE_LAYOUT" >&2
+    echo "       $0 {suite|failures|cancel|devices|fixture} IMAGE EMPTY_OUTPUT RESOURCES PAK0 STAGE1_BINARIES VOICE_LAYOUT" >&2
+    echo "       $0 availability IMAGE EMPTY_OUTPUT RESOURCES PAK0 STAGE1_BINARIES VOICE_LAYOUT NO_VOICE_LAYOUT" >&2
     exit 2
 }
 
 case ${1:-}:$# in
-    smoke:3|suite:7|failures:7|fixture:7|availability:8) ;;
+    smoke:3|suite:7|failures:7|cancel:7|devices:7|fixture:7|availability:8) ;;
     *) usage ;;
 esac
 mode=$1 image=$2 output=$(realpath -- "$3")
@@ -28,9 +28,12 @@ if [[ $mode != smoke ]]; then
         test -f "$artifact"
         mounts+=(-v "$artifact:/stage1/$file:ro")
     done
+    if [[ -d $6/lib ]]; then
+        mounts+=(-v "$(realpath -e -- "$6/lib"):/stage1/lib:ro")
+    fi
 fi
 if [[ $mode == availability ]]; then
-    mounts+=(-v "$(realpath -- "$8"):/release:ro")
+    mounts+=(-v "$(realpath -- "$8"):/no-voice:ro")
 fi
 if [[ $mode == fixture && -n ${VOICE_STAND_X11_SOCKET:-} ]]; then
     x11=$(realpath -- "$VOICE_STAND_X11_SOCKET")
@@ -56,7 +59,7 @@ cleanup() {
 trap cleanup EXIT
 
 container=(--rm --http-proxy=false --pull=never --userns=keep-id --user "$(id -u):$(id -g)")
-if [[ $mode == suite || $mode == failures || $mode == availability ]]; then
+if [[ $mode == suite || $mode == failures || $mode == cancel || $mode == devices || $mode == availability ]]; then
     podman network create --internal --disable-dns "$name" >/dev/null
     network=$name
     server="$name-livekit"

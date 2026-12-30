@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import zipfile
 
@@ -25,7 +26,7 @@ def verify(descriptor):
         raise ValueError("archive size or SHA-256 differs from descriptor")
     with zipfile.ZipFile(path) as package:
         manifest = json.loads(package.read("manifest.json"))
-        for key in ("package_id", "release_seq", "version", "os", "arch"):
+        for key in ("package_id", "release_seq", "version", "channel", "os", "arch", "host", "requires"):
             if manifest[key] != doc[key]:
                 raise ValueError(f"{key} differs between descriptor and manifest")
         names = {"manifest.json"}
@@ -48,16 +49,26 @@ def make_package(args):
     checkout = Path(__file__).resolve().parents[3]
     if output.is_relative_to(checkout) or output.is_relative_to(kit):
         raise ValueError("output must be outside the client checkout and input kit")
-    manifest = json.loads((kit / "manifest.json").read_bytes())
-    ident = f"otx-test-{args.asset_os}-{args.release}"
-    manifest.update(package_id=ident, version=f"test-{args.release}", channel="release",
-                    release_seq=args.release, os=args.manifest_os or args.asset_os,
-                    arch=args.manifest_arch)
-    descriptor = {k: manifest[k] for k in ("format", "format_version", "product",
-                  "package_id", "version", "release_seq", "channel", "os", "arch",
-                  "host", "requires")}
-    descriptor.update(os=args.descriptor_os or args.asset_os, arch=args.descriptor_arch)
-    folder = output / f"release-{args.release}"
+    original = (kit / "manifest.json").read_bytes()
+    manifest = json.loads(original)
+    if args.original:
+        ident = manifest["package_id"]
+        if (not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}", ident)
+                or type(manifest["release_seq"]) is not int or manifest["release_seq"] <= 0
+                or manifest["os"] != "linux" or manifest["arch"] != "x86_64"
+                or not manifest["channel"] or not manifest["version"]):
+            raise ValueError("invalid Linux kit metadata")
+        descriptor = {k: v for k, v in manifest.items() if k != "files"}
+    else:
+        ident = f"otx-test-{args.asset_os}-{args.release}"
+        manifest.update(package_id=ident, version=f"test-{args.release}", channel="release",
+                        release_seq=args.release, os=args.manifest_os or args.asset_os,
+                        arch=args.manifest_arch)
+        descriptor = {k: manifest[k] for k in ("format", "format_version", "product",
+                      "package_id", "version", "release_seq", "channel", "os", "arch",
+                      "host", "requires")}
+        descriptor.update(os=args.descriptor_os or args.asset_os, arch=args.descriptor_arch)
+    folder = output / f"release-{manifest['release_seq']}"
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{ident}_{args.asset_os}-x86_64"
     archive = folder / f"{stem}.zip"
@@ -89,7 +100,7 @@ def make_package(args):
         member = zipfile.ZipInfo("manifest.json")
         member.create_system = 3
         member.external_attr = (stat.S_IFREG | 0o644) << 16
-        package.writestr(member, json_bytes(manifest))
+        package.writestr(member, original if args.original else json_bytes(manifest))
         if args.defect == "extra-file":
             package.writestr("unexpected.txt", b"extra")
         if args.defect == "symlink":
@@ -109,6 +120,8 @@ def make_package(args):
             output_file.write(bytes([data[offset] ^ 1]))
     path = folder / f"{stem}.otxpkg.json"
     path.write_bytes(json_bytes(descriptor))
+    if args.original:
+        verify(path)
     return path
 
 
@@ -116,7 +129,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kit", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--release", type=int)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", type=int)
+    mode.add_argument("--original", action="store_true",
+                      help="package the original Linux manifest without fixture overrides")
+    mode.add_argument("--verify", type=Path, metavar="DESCRIPTOR")
     parser.add_argument("--asset-os", choices=("linux", "windows"), default="linux")
     parser.add_argument("--descriptor-os")
     parser.add_argument("--descriptor-arch", default="x86_64")
@@ -124,16 +141,19 @@ def main():
     parser.add_argument("--manifest-arch", default="x86_64")
     parser.add_argument("--defect", choices=("archive-hash", "archive-size", "member-hash",
                         "extra-file", "symlink", "extra-executable", "failing-server"))
-    parser.add_argument("--verify", type=Path, metavar="DESCRIPTOR")
     args = parser.parse_args()
+    if args.original and (args.asset_os != "linux" or args.manifest_arch != "x86_64"
+                          or args.descriptor_arch != "x86_64" or args.manifest_os
+                          or args.descriptor_os or args.defect):
+        parser.error("--original does not allow fixture overrides")
     try:
         if args.verify:
             verify(args.verify)
             print("archive size, SHA-256 and manifest verified")
-        elif args.kit and args.output and args.release and args.release > 0:
+        elif args.kit and args.output and (args.original or (args.release and args.release > 0)):
             print(make_package(args).name)
         else:
-            parser.error("--kit, --output and a positive --release are required")
+            parser.error("provide --kit, --output and either --original or a positive --release")
     except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"{exc}\n")
 

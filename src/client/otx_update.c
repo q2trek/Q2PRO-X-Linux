@@ -47,7 +47,11 @@ static inline long InterlockedCompareExchange(volatile long *p, long x, long c)
 #include "client/curl_protocols.h"
 #endif
 
+#ifdef __linux__
+#define OTX_RELEASES_API    "https://api.github.com/repos/q2trek/Q2PRO-X-Linux"
+#else
 #define OTX_RELEASES_API    "https://api.github.com/repos/Quake-Journey/OpenTDM-X-Releases"
+#endif
 #ifdef _WIN32
 #define OTX_DESCRIPTOR_TAIL "_windows-x86_64.otxpkg.json"
 #endif
@@ -61,6 +65,7 @@ typedef enum {
 } ustate_t;
 
 typedef enum { JOB_NONE, JOB_CHECK, JOB_DOWNLOAD } job_t;
+enum { CHECK_MANUAL = 1, CHECK_INSTALL = 2 };
 
 static cvar_t *cl_otx_update_mode;          // 0 manual, 1 schedule
 static cvar_t *cl_otx_update_auto_download; // download/prepare automatically
@@ -83,7 +88,7 @@ static struct {
     // schedule
     char due_key[24];
     unsigned due_at;               // Sys_Milliseconds when the jittered check is due
-    bool manual;
+    unsigned check_flags;  // set for each new check, retained across lock waits
     bool restart_requested;
     bool auto_download_requested;
     // worker
@@ -155,12 +160,18 @@ static bool up_previews(void)
     return !strcmp(cl_otx_update_channel->string, "1");
 }
 
+static const char *up_source(void)
+{
+    const char *source = cl_otx_update_source->string;
+    return *source ? source : OTX_RELEASES_API;
+}
+
 // Only this fingerprint may outlive the session-only source URL.
 static void up_selection_key(char key[65])
 {
     otx_sha256_t sha;
     unsigned char digest[32];
-    const char *source = cl_otx_update_source->string;
+    const char *source = up_source();
     const char *channel = cl_otx_update_channel->string;
     OTX_Sha256Init(&sha);
     OTX_Sha256Update(&sha, source, strlen(source) + 1);
@@ -178,7 +189,7 @@ static bool up_selected(const char *key)
 
 static int up_slow_ms(void)
 {
-    return up_loopback_source(cl_otx_update_source->string) ?
+    return up_loopback_source(up_source()) ?
            Q_clip(cl_otx_update_test_slow_ms->integer, 0, 1000) : 0;
 }
 
@@ -1098,7 +1109,7 @@ static void up_job_check(void)
     const char *base = (up_test_source() || !strncmp(up.check_source, "https://", 8)) ?
                        up.check_source : OTX_RELEASES_API;
 #else
-    const char *base = *up.input.source ? up.input.source : OTX_RELEASES_API;
+    const char *base = up.input.source;
     if (!up_test_source() && strncmp(base, "https://", 8)) {
         up_result(U_CHECK_FAILED, "invalid release source");
         return;
@@ -1682,7 +1693,8 @@ static void up_record_revocation(bool wait_for_commit)
 
 static void up_selection_changed(cvar_t *self)
 {
-    (void)self;
+    if (self == cl_otx_update_source && up_selected(up.selection))
+        return;
     up.due_key[0] = 0;
     up.auto_download_requested = false;
     if (up.prepared_fd >= 0 && !up.revoke_pending) {
@@ -1829,11 +1841,11 @@ static void up_start(job_t job)
         return;
     }
     close(fd);
-    up.input.source = strdup(cl_otx_update_source->string);
+    up.input.source = strdup(up_source());
     up.input.proxy = strdup(Cvar_VariableString("cl_http_proxy"));
     up.input.agent = strdup(va("Q2PRO-X/%s (OpenTDM-X updater)", com_version->string));
     up.input.previews = up_previews();
-    up.input.loopback = up_loopback_source(cl_otx_update_source->string);
+    up.input.loopback = up_loopback_source(up_source());
     up.input.slow_ms = up_slow_ms();
     up.job = job;
     up.done = 0;
@@ -3088,7 +3100,7 @@ static void up_relaunch(void)
 static bool up_restart_source_changed(void)
 {
     return OTX_UpdateStaged() &&
-        (up.initial_source_truncated || strcmp(up.initial_source, cl_otx_update_source->string));
+        (up.initial_source_truncated || strcmp(up.initial_source, up_source()));
 }
 
 static void up_restart_source_warning(void)
@@ -3172,7 +3184,7 @@ static void up_schedule(void)
     }
     if ((int)(now_ms - up.due_at) < 0)
         return;
-    up.manual = false;
+    up.check_flags = 0;
     up_start(JOB_CHECK);
 }
 
@@ -3257,7 +3269,7 @@ static void up_finish(void)
             up_set("fail_count", "0", true);
             up_set("backoff_until", "0", true);
             up_set("last_success", va("%lld", (long long)now), true);
-            if (!up.manual && up.due_key[0])
+            if (!(up.check_flags & CHECK_MANUAL) && up.due_key[0])
                 up_set("last_due_key", up.due_key, false);
         }
 #ifndef _WIN32
@@ -3284,10 +3296,11 @@ static void up_finish(void)
             }
             Q_strlcpy(up.archive_url, up.result_archive_url, sizeof(up.archive_url));
             Q_strlcpy(up.tag, up.result_tag, sizeof(up.tag));
-            Com_Printf(OTX_RussianUI() ? "OpenTDM-X: доступна версия %s. Загрузка — в меню обновлений ботов.\n" :
-                       "OpenTDM-X: version %s is available. Download it in the bot updates menu.\n",
-                       OJ_GetStr(up.candidate, "version", "?"));
-            if (cl_otx_update_auto_download->integer && !OTX_UpdateStaged())
+            if (!(up.check_flags & CHECK_INSTALL))
+                Com_Printf(OTX_RussianUI() ? "OpenTDM-X: доступна версия %s. Загрузка — в меню обновлений ботов.\n" :
+                           "OpenTDM-X: version %s is available. Download it in the bot updates menu.\n",
+                           OJ_GetStr(up.candidate, "version", "?"));
+            if (((up.check_flags & CHECK_INSTALL) || cl_otx_update_auto_download->integer) && !OTX_UpdateStaged())
                 OTX_UpdateDownload();
         }
 #ifndef _WIN32
@@ -3419,9 +3432,26 @@ void OTX_UpdateCheckNow(bool manual)
 {
     if (up_busy() || !otx.root[0] || !OTX_StateWritable())
         return;
-    up.manual = manual;
+    up.check_flags = manual ? CHECK_MANUAL : 0;
     up_start(JOB_CHECK);
 }
+
+#if defined(__linux__) && USE_OTX_LOCAL
+void OTX_InstallBots(void)
+{
+    if (otx.loaded || !otx.root[0] || !OTX_StateWritable() || OTX_UpdateStaged())
+        return;
+    if (OTX_UpdateAvailable()) {
+        OTX_UpdateDownload();
+        return;
+    }
+    if (!up_busy())
+        OTX_UpdateCheckNow(true);
+    // Join an existing check without changing whether it counts for the schedule.
+    if (up.pending_job == JOB_CHECK || (up.job == JOB_CHECK && !InterlockedCompareExchange(&up.cancel, 0, 0)))
+        up.check_flags |= CHECK_INSTALL;
+}
+#endif
 
 void OTX_UpdateDownload(void)
 {
@@ -3659,7 +3689,7 @@ static void OTX_UpdateCancel_f(void)
 // Exercise the menu action in a no-window test with a loopback source.
 static void OTX_UpdateTestRestart_f(void)
 {
-    if (Cmd_From() != FROM_STUFFTEXT && up_loopback_source(cl_otx_update_source->string))
+    if (Cmd_From() != FROM_STUFFTEXT && up_loopback_source(up_source()))
         OTX_UpdateRestart();
 }
 #endif
@@ -3789,7 +3819,7 @@ void OTX_UpdateRegisterCvars(void)
 void OTX_UpdateInit(void)
 {
     memset(&up, 0, sizeof(up));
-    up.initial_source_truncated = Q_strlcpy(up.initial_source, cl_otx_update_source->string,
+    up.initial_source_truncated = Q_strlcpy(up.initial_source, up_source(),
                                             sizeof(up.initial_source)) >= sizeof(up.initial_source);
     cl_otx_update_auto_download->changed = up_auto_download_changed;
     cl_otx_update_source->changed = cl_otx_update_channel->changed = up_selection_changed;

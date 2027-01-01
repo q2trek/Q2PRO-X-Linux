@@ -2805,7 +2805,11 @@ static bool otx_load_generation(char *why, size_t size)
     for (;;) {
         oj_node_t *doc = OJ_LoadFile(current, 65536, err, sizeof(err));
         if (!doc) {
-            Q_snprintf(why, size, "no OpenTDM-X package installed (%s)", err);
+            struct stat st;
+            if (lstat(current, &st) && errno == ENOENT)
+                Q_strlcpy(why, OTX_RussianUI() ? "Пакет OpenTDM-X не установлен" : "No OpenTDM-X package installed", size);
+            else
+                Q_snprintf(why, size, "no OpenTDM-X package installed (%s)", err);
             return false;
         }
         char active[65];

@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import signal
 from pathlib import Path
 import subprocess
@@ -27,7 +28,7 @@ def wait_for(predicate, seconds=15):
 
 
 class Client:
-    def __init__(self, base, home, source, channel, slow=0, extra_env=None):
+    def __init__(self, base, home, source, channel, slow=0, extra_env=None, ui=False):
         self.log = home / f"client-{time.time_ns()}.log"
         env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / "data"),
                    XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
@@ -41,6 +42,8 @@ class Client:
                         cl_otx_update_mode=0, cl_otx_update_auto_download=0,
                         cl_otx_update_channel=channel, cl_otx_update_source=source,
                         cl_otx_update_test_slow_ms=slow)
+        if ui:
+            settings["snd_qualification"] = 1
         args = ["stdbuf", "-oL", options.client]
         for key, value in settings.items():
             args.extend(["+set", key, str(value)])
@@ -108,8 +111,8 @@ class ClientCase(unittest.TestCase):
         return f"http://127.0.0.1:{server.server_port}"
 
     @contextmanager
-    def client(self, source=None, channel=1, slow=0):
-        game = Client(self.base, self.home, self.source if source is None else source, channel, slow)
+    def client(self, source=None, channel=1, slow=0, ui=False):
+        game = Client(self.base, self.home, self.source if source is None else source, channel, slow, ui=ui)
         try:
             wait_for(lambda: "OTX_READY" in game.text())
             yield game
@@ -134,6 +137,59 @@ class ClientCase(unittest.TestCase):
 
 
 class UpdateSelection(ClientCase):
+    def install_button(self, game):
+        game.command("pushmenu opentdm_x")
+        layout = game.command("_ui_layout_info")
+        self.assertNotIn("cannot open", layout)
+        row = re.search(r"rect=(-?\d+),(-?\d+),(\d+),(\d+) name=Install bots$", layout, re.M)
+        self.assertIsNotNone(row, layout)
+        x, y, w, h = map(int, row.groups())
+        scale = float(re.search(r"scale=([\d.]+)", layout)[1])
+        return f"_ui_test_click {round((x+w/2)/scale)} {round((y+h/2)/scale)}"
+
+    def test_install_bots(self):
+        with self.client(ui=True) as game:
+            click = self.install_button(game)
+            self.assertFalse(self.http.read_text())
+            game.command(click)
+            self.assertIn("menu=q2prox_otx_update_progress", game.command("_ui_layout_info"))
+            game.phase("idle")
+            self.assertTrue(self.staged(), game.text()[-800:])
+            game.command("popmenu; " + click)
+            self.assertIn("menu=q2prox_otx_update_progress", game.command("_ui_layout_info"))
+            game.phase("idle")
+            self.assertEqual(self.http.read_text().count("GET /releases?"), 1)
+            self.assertEqual(self.http.read_text().count(".zip "), 1)
+            self.assertIn("SETTINGS 0 0", game.command("echo SETTINGS $cl_otx_update_mode $cl_otx_update_auto_download"))
+            self.assertFalse(self.current.exists())
+
+    def test_cancel_install_then_manual_check(self):
+        with self.client(ui=True) as game:
+            click = self.install_button(game)
+            with (self.root / ".updater.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                game.command(click)
+                game.phase("waiting")
+                game.command("otx_update_cancel; popmenu")
+            game.check()
+            self.assertNotIn(".zip ", self.http.read_text())
+            game.command(click)
+            game.phase("idle")
+            self.assertTrue(self.staged())
+            self.assertEqual(self.http.read_text().count("GET /releases?"), 1)
+
+    def test_install_joins_waiting_check(self):
+        with self.client(ui=True) as game:
+            click = self.install_button(game)
+            with (self.root / ".updater.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                game.command("otx_update_check")
+                game.phase("waiting")
+                game.command(click)
+            game.phase("idle")
+            self.assertTrue(self.staged(), game.text()[-800:])
+            self.assertEqual(self.http.read_text().count("GET /releases?"), 1)
+
     def test_previews_disabled(self):
         with self.client(channel=0) as game:
             game.command("otx_update_check")

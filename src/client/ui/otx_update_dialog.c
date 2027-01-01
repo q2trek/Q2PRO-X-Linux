@@ -22,7 +22,11 @@ static const char *primary_label(void)
     case 0: return russian() ? "Отменить загрузку" : "Cancel download";
     case 1: return russian() ? "Перезапустить" : "Restart";
     case 2: return russian() ? "Загрузить снова" : "Retry download";
-    default: return russian() ? "Проверить обновления" : "Check for updates";
+    default:
+#if defined(__linux__) && USE_OTX_LOCAL
+        if (!otx.loaded) return russian() ? "Установить ботов" : "Install bots";
+#endif
+        return russian() ? "Проверить обновления" : "Check for updates";
     }
 }
 static const char *secondary_label(void)
@@ -67,6 +71,11 @@ static void layout(update_layout_t *l)
         if (state() == 0)
             wrap(l, russian() ? "Можно продолжать игру. Закрытие окна не прерывает загрузку." :
                  "You can keep playing. Closing this window does not cancel the download.", w - 36);
+#if defined(__linux__) && USE_OTX_LOCAL
+        else if (state() == 1 && !otx.loaded)
+            wrap(l, russian() ? "Пакет проверен. Перезапусти Q2PRO-X, чтобы установить ботов." :
+                 "Package verified. Restart Q2PRO-X to install the bots.", w - 36);
+#endif
         else if (state() == 1)
             wrap(l, russian() ? "Пакет проверен. Перезапуск завершит локальную игру с ботами и установит обновление. Настройки сохранятся." :
                  "The package is verified. Restarting ends your local bot game and installs the update. Your settings are kept.", w - 36);
@@ -142,7 +151,12 @@ static void activate(void)
     case 0: OTX_UpdateCancel(); break;
     case 1: OTX_UpdateRestart(); break;
     case 2: OTX_UpdateDownload(); break;
-    default: OTX_UpdateCheckNow(true); break;
+    default:
+#if defined(__linux__) && USE_OTX_LOCAL
+        if (!otx.loaded) { OTX_InstallBots(); break; }
+#endif
+        OTX_UpdateCheckNow(true);
+        break;
     }
 }
 static menuSound_t keydown(menuFrameWork_t *self,int key)

@@ -861,6 +861,16 @@ static menuSound_t act_preset_admin(menuCommon_t *it)
 
 // ---------------------------------------------------------------- typed host actions
 
+#if defined(__linux__) && USE_OTX_LOCAL
+static menuSound_t act_install_bots(menuCommon_t *it)
+{
+    (void)it;
+    OTX_InstallBots();
+    UI_OTXUpdateDialogOpen();
+    return QMS_IN;
+}
+#endif
+
 static menuSound_t act_host(menuCommon_t *it)
 {
     otx_page_t *p = page_of(it);
@@ -1616,8 +1626,15 @@ static void build_page(otx_page_t *p)
         Q_strlcpy(p->title, "OpenTDM-X", sizeof(p->title));
         Q_strlcpy(p->title_ru, "OpenTDM-X", sizeof(p->title_ru));
         add_note(p, otx.error, otx.error);
+#if defined(__linux__) && USE_OTX_LOCAL
+        if (otx.root[0] && OTX_StateWritable())
+            add_action(p, "Install bots", "Установить ботов",
+                       "Download and verify OpenTDM-X. Restart Q2PRO-X to install it.",
+                       "Скачать и проверить OpenTDM-X. Для установки перезапусти Q2PRO-X.", act_install_bots, 0);
+#else
         add_note(p, "Bot games, settings and maps come with the OpenTDM-X package.",
                  "Игры с ботами, настройки и карты приходят с пакетом OpenTDM-X.");
+#endif
         otx_row_t *row = add_action(p, "Updates and installation...", "Обновления и установка...",
                                     "Find, download and install the OpenTDM-X package.",
                                     "Поиск, загрузка и установка пакета OpenTDM-X.", act_link, 0);

@@ -179,6 +179,9 @@ void OTX_UpdateInit(void);          // runs a pending activation before the host
 void OTX_UpdateShutdown(void);
 void OTX_UpdateFrame(void);
 void OTX_UpdateCheckNow(bool manual);
+#if defined(__linux__) && USE_OTX_LOCAL
+void OTX_InstallBots(void);
+#endif
 void OTX_UpdateDownload(void);
 void OTX_UpdateCancel(void);
 void OTX_UpdateRestart(void);

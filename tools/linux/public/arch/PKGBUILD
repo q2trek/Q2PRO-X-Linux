@@ -1,5 +1,5 @@
 pkgname=q2prox-bin
-_version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3.1-1}
+_version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3.1-2}
 if [[ ! $_version =~ ^([0-9]+(\.[0-9]+)*)-([0-9]+)$ ]]; then
     echo "Invalid Q2PROX_PACKAGE_VERSION: $_version" >&2
     return 1

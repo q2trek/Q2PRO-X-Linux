@@ -8,7 +8,7 @@ fi
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 mkdir -p "$2"
 out=$(cd "$2" && pwd -P)
-version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3.1-1}
+version=${Q2PROX_PACKAGE_VERSION:-1.6.2.3.1-2}
 if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*-[0-9]+$ ]]; then
     echo "Invalid package version: $version" >&2
     exit 1

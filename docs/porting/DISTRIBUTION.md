@@ -6,8 +6,8 @@ For installation and data import, see the player guides in
 
 Build from one clean, full Git clone. The tag `1.6.2-hf3-linux.1`, source
 archive and binaries must identify the same commit. Native packages use
-`1.6.2.3.1-1` for 1.6.2, hotfix 3, Linux.1, packaging revision 1.
-Keep the Linux revision in the tag, filenames and packages in sync.
+`1.6.2.3.1-2` for 1.6.2, hotfix 3, Linux.1, packaging revision 2.
+This packaging revision upgrades `1.6.2.3.1-1` without changing Linux.1.
 
 ## Export a source snapshot
 
@@ -38,9 +38,9 @@ of these three files.
   out=$(mktemp -d "$HOME/q2prox-source.XXXXXXXX")
   printf '%s\n' "$version" > "$out/VERSION"
   printf '%s\n' "$sha" > "$out/COMMIT"
-  git log --reverse --date=short --format='%ad %h %s' --name-status \
+  git log --reverse --date=short --format='%ad %h' --name-status \
     "$base..$sha" > "$out/CHANGES-linux-port.txt"
-  git -c core.attributesFile=/dev/null archive --format=tar.gz \
+  git -c core.attributesFile=/dev/null -c tar.umask=0022 archive --format=tar.gz \
     --prefix="$name/" --add-file="$out/VERSION" --add-file="$out/COMMIT" \
     --add-file="$out/CHANGES-linux-port.txt" --output="$out/$name.tar.gz" "$sha"
   cd "$out"
@@ -88,7 +88,7 @@ mkdir "$out" &&
   python3 tools/linux/public/stage.py "$work/$full" "$runtime" \
     --archive "$archive" --archive-sha256 "$archive_sha256" > "$work/runtime.sha256" &&
   (cd "$runtime" && sha256sum -c "$work/runtime.sha256") &&
-  tar --owner=0 --group=0 -C "$work" -czf "$out/$name.tar.gz" "$name"
+  tar --owner=0 --group=0 -C "$work" -czf "$out/q2prox-1.6.2-hf3-linux.1-portable-x86_64.tar.gz" "$name"
 ```
 
 The staged tree includes the Python 3 launcher, licenses, LiveKit libraries and FFmpeg source.
@@ -98,7 +98,7 @@ imports in a separate profile. Keep the staged tree unchanged.
 ## Build packages
 
 Use the same shell and choose the command for your target. Each script
-takes the staged runtime and an output directory outside it. Set `export Q2PROX_PACKAGE_VERSION=1.6.2.3.1-1` before packaging.
+takes the staged runtime and an output directory outside it. Set `export Q2PROX_PACKAGE_VERSION=1.6.2.3.1-2` before packaging.
 
 | Format | Command | Build tools |
 | --- | --- | --- |

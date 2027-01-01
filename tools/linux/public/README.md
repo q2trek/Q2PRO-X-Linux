@@ -67,8 +67,8 @@ on the configured voice service. It includes the API version, game server
 address, player and display names, client version, room mode and, for a manual
 room, its name. The service returns connection details and a room token.
 
-To install or update bots, see **Local bots** on the
-[release page](https://github.com/q2trek/Q2PRO-X-Linux/releases/tag/1.6.2-hf3-linux.1).
+To install bots, select **OpenTDM-X bots → Install bots →
+Restart**.
 After installation, you can play offline. If installation fails, do not
 delete the installer state manually.
 
